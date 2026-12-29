@@ -45,10 +45,21 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.graphics.Insets;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.HapticFeedbackConstants;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.text.Collator;
+import java.text.Normalizer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -92,6 +103,11 @@ public class MainActivity extends Activity {
     };
     private float globalDownY;
     private boolean globalSwipeHandled = false;
+    private static final long SETTINGS_PRESS_MS = 2000;
+    private float pressX, pressY;
+    private boolean longPressFired = false;
+    private final Runnable homeLongPress = this::openSettingsByLongPress;
+    private EditText searchField;
     private TextView clockView;
     private final Runnable clockTick = new Runnable() {
         @Override public void run() {
@@ -145,7 +161,8 @@ public class MainActivity extends Activity {
             Intent launch = getPackageManager().getLaunchIntentForPackage(ai.packageName);
             if (launch != null && !ai.packageName.equals(getPackageName())) out.add(ai);
         }
-        Collections.sort(out, (a,b) -> label(a).compareToIgnoreCase(label(b)));
+        Collator collator = Collator.getInstance(new Locale("pt", "BR"));
+        Collections.sort(out, (a,b) -> collator.compare(label(a), label(b)));
         return out;
     }
     private String label(ApplicationInfo ai) { return getPackageManager().getApplicationLabel(ai).toString(); }
@@ -269,15 +286,46 @@ public class MainActivity extends Activity {
             }
         };
     }
+    // O toque longo para configurações é tratado em dispatchTouchEvent.
     private View.OnTouchListener homeGestureListener() {
-        final float[] y = new float[1]; final Handler h = new Handler(Looper.getMainLooper()); final boolean[] fired={false};
-        final Runnable longPress = () -> { fired[0]=true; showSettings(); };
+        final float[] y = new float[1];
         return (v,e) -> {
-            if (e.getAction()==MotionEvent.ACTION_DOWN) { y[0]=e.getY(); fired[0]=false; h.postDelayed(longPress,2000); return true; }
-            if (e.getAction()==MotionEvent.ACTION_MOVE) { if (Math.abs(e.getY()-y[0])>dp(24)) h.removeCallbacks(longPress); return true; }
-            if (e.getAction()==MotionEvent.ACTION_UP) { h.removeCallbacks(longPress); float dy=y[0]-e.getY(); if (dy>dp(65)) showLibrary(); return true; }
-            if (e.getAction()==MotionEvent.ACTION_CANCEL) h.removeCallbacks(longPress); return true;
+            if (e.getAction()==MotionEvent.ACTION_DOWN) y[0]=e.getY();
+            else if (e.getAction()==MotionEvent.ACTION_UP && y[0]-e.getY()>dp(65)) showLibrary();
+            return true;
         };
+    }
+
+    private void openSettingsByLongPress() {
+        if (!onHome || libraryVisible) return;
+        longPressFired = true;
+        // Cancela o gesto em andamento nas views da tela inicial.
+        long now = android.os.SystemClock.uptimeMillis();
+        MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0, 0, 0);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
+        root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        showSettings();
+    }
+
+    // Ícones e relógio têm ação própria de toque longo.
+    private boolean hitsLongClickable(View view, float x, float y) {
+        if (view.getVisibility() != View.VISIBLE) return false;
+        int[] at = new int[2];
+        view.getLocationOnScreen(at);
+        if (x < at[0] || x >= at[0] + view.getWidth() || y < at[1] || y >= at[1] + view.getHeight()) return false;
+        if (view.isLongClickable()) return true;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++)
+                if (hitsLongClickable(group.getChildAt(i), x, y)) return true;
+        }
+        return false;
+    }
+
+    @Override protected void onPause() {
+        handler.removeCallbacks(homeLongPress);
+        super.onPause();
     }
 
     private void showSettings() {
@@ -432,7 +480,12 @@ public class MainActivity extends Activity {
         LinearLayout page = column();
         page.setBackgroundColor(Color.rgb(1, 1, 1));
         page.setPadding(dp(14), dp(12), dp(14), dp(12));
-        page.addView(text("Aplicativos",28,WHITE,true), new LinearLayout.LayoutParams(-1,dp(62)));
+        EditText search = searchBar();
+        searchField = search;
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, dp(52));
+        sp.setMargins(dp(4), dp(4), dp(4), dp(8));
+        page.addView(search, sp);
+        page.setFocusableInTouchMode(true); // evita abrir o teclado sozinho
 
         // GridView cria apenas os itens visíveis e os reaproveita na rolagem.
         GridView grid = new GridView(this);
@@ -442,7 +495,56 @@ public class MainActivity extends Activity {
         grid.setPadding(dp(4), dp(5), dp(4), dp(5)); // mesmas margens da tela inicial
         grid.setClipToPadding(false);
         grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
-        page.addView(grid, new LinearLayout.LayoutParams(-1,0,1));
+        grid.setVerticalScrollBarEnabled(false);
+        grid.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view, int state) {
+                if (state == SCROLL_STATE_TOUCH_SCROLL) hideKeyboard();
+            }
+            @Override public void onScroll(AbsListView view, int first, int visible, int total) {}
+        });
+
+        // Letra grande no centro enquanto o índice está sendo tocado.
+        TextView bubble = text("", 40, WHITE, true);
+        bubble.setBackground(bg(0xF0262626, WHITE, 1, 16));
+        bubble.setVisibility(View.GONE);
+        AlphabetIndexView index = new AlphabetIndexView(this, new AlphabetIndexView.Listener() {
+            @Override public void onLetter(char letter) {
+                hideKeyboard();
+                bubble.setText(String.valueOf(letter));
+                bubble.setVisibility(View.VISIBLE);
+                LibraryAdapter adapter = (LibraryAdapter) grid.getAdapter();
+                if (adapter == null || adapter.getCount() == 0) return;
+                grid.smoothScrollBy(0, 0); // interrompe a rolagem em andamento
+                grid.setSelection(adapter.positionFor(letter));
+            }
+            @Override public void onRelease() { bubble.setVisibility(View.GONE); }
+        });
+
+        LinearLayout row = new LinearLayout(this);
+        row.addView(grid, new LinearLayout.LayoutParams(0, -1, 1));
+        row.addView(index, new LinearLayout.LayoutParams(dp(28), -1));
+        FrameLayout area = new FrameLayout(this);
+        area.addView(row, new FrameLayout.LayoutParams(-1, -1));
+        area.addView(bubble, new FrameLayout.LayoutParams(dp(88), dp(88), Gravity.CENTER));
+        page.addView(area, new LinearLayout.LayoutParams(-1,0,1));
+
+        TextView empty = text("Nenhum aplicativo encontrado",14,0xFFBDBDBD,false);
+        empty.setVisibility(View.GONE);
+        page.addView(empty, new LinearLayout.LayoutParams(-1,dp(36)));
+
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence c, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable value) { filterLibrary(grid, index, empty); }
+        });
+        // Botão "buscar" do teclado abre o primeiro resultado.
+        search.setOnEditorActionListener((v, action, event) -> {
+            LibraryAdapter adapter = (LibraryAdapter) grid.getAdapter();
+            if (action != EditorInfo.IME_ACTION_SEARCH) return false;
+            if (adapter != null && adapter.getCount() > 0 && search.length() > 0)
+                openFromLibrary(adapter.getItem(0).packageName);
+            return true;
+        });
 
         TextView loading = text("Carregando aplicativos...",14,0xFFBDBDBD,false);
         page.addView(loading, new LinearLayout.LayoutParams(-1,dp(36)));
@@ -453,7 +555,7 @@ public class MainActivity extends Activity {
         back.setOnClickListener(v -> closeLibrary());
 
         page.setOnTouchListener((v,e) -> {
-            if (e.getAction()==MotionEvent.ACTION_UP && e.getY()<dp(30)) closeLibrary();
+            if (e.getAction()==MotionEvent.ACTION_UP && e.getY()<v.getPaddingTop()+dp(18)) closeLibrary();
             return true;
         });
 
@@ -461,15 +563,19 @@ public class MainActivity extends Activity {
         if (ready != null) {
             loading.setVisibility(View.GONE);
             bindLibrary(grid, ready);
+            filterLibrary(grid, index, empty);
         } else {
             preloadApps();
-            waitForApps(grid, loading);
+            waitForApps(grid, loading, index, empty);
         }
 
         View content = findViewById(android.R.id.content);
         libraryView = page;
         page.setTranslationY(content.getHeight());
+        applyInsets(page);
         addContentView(page, new ViewGroup.LayoutParams(-1, -1));
+        page.requestApplyInsets();
+        page.requestFocus();
         // Começa depois do primeiro layout, para a montagem não comer quadros da animação.
         page.post(() -> page.animate().translationY(0f).setDuration(240)
                 .setInterpolator(new DecelerateInterpolator(1.5f)).start());
@@ -479,6 +585,7 @@ public class MainActivity extends Activity {
         View page = libraryView;
         if (page == null || !libraryVisible) return;
         libraryVisible = false;
+        hideKeyboard();
         page.animate().translationY(page.getHeight()).setDuration(190)
                 .setInterpolator(new AccelerateInterpolator())
                 .withEndAction(() -> {
@@ -492,12 +599,14 @@ public class MainActivity extends Activity {
 
     private void removeLibrary() {
         if (libraryView == null) return;
+        hideKeyboard();
+        searchField = null;
         libraryView.animate().cancel();
         ((ViewGroup) libraryView.getParent()).removeView(libraryView);
         libraryView = null;
     }
 
-    private void waitForApps(GridView grid, TextView loading) {
+    private void waitForApps(GridView grid, TextView loading, AlphabetIndexView index, TextView empty) {
         handler.postDelayed(new Runnable() {
             @Override public void run() {
                 if (!libraryVisible || grid.getParent() == null) return;
@@ -505,6 +614,7 @@ public class MainActivity extends Activity {
                 if (ready != null) {
                     loading.setVisibility(View.GONE);
                     bindLibrary(grid, ready);
+                    filterLibrary(grid, index, empty);
                 } else {
                     handler.postDelayed(this, 80);
                 }
@@ -513,13 +623,14 @@ public class MainActivity extends Activity {
     }
 
     private void bindLibrary(GridView grid, List<ApplicationInfo> apps) {
-        grid.setAdapter(new LibraryAdapter(apps));
-        grid.setOnItemClickListener((parent, v, position, id) -> launch(apps.get(position).packageName));
+        LibraryAdapter adapter = new LibraryAdapter(apps);
+        grid.setAdapter(adapter);
+        grid.setOnItemClickListener((parent, v, position, id) -> openFromLibrary(adapter.getItem(position).packageName));
         grid.setOnItemLongClickListener((parent, v, position, id) -> {
-            ApplicationInfo ai = apps.get(position);
+            ApplicationInfo ai = adapter.getItem(position);
             new AlertDialog.Builder(this).setTitle(labelCache.get(ai.packageName))
                 .setItems(new String[]{"Abrir","Desinstalar"},(d,w)->{
-                    if(w==0) launch(ai.packageName); else { homeStale = true; uninstall(ai.packageName); }
+                    if(w==0) openFromLibrary(ai.packageName); else { homeStale = true; uninstall(ai.packageName); }
                 }).show();
             return true;
         });
@@ -532,10 +643,31 @@ public class MainActivity extends Activity {
     }
 
     private final class LibraryAdapter extends BaseAdapter {
-        private final List<ApplicationInfo> apps;
-        LibraryAdapter(List<ApplicationInfo> apps) { this.apps = apps; }
+        private final List<ApplicationInfo> all;
+        private List<ApplicationInfo> apps;
+        LibraryAdapter(List<ApplicationInfo> all) { this.all = all; this.apps = all; }
+        void filter(String query) {
+            String wanted = normalize(query);
+            List<ApplicationInfo> found = new ArrayList<>();
+            for (ApplicationInfo ai : all)
+                if (normalize(labelCache.get(ai.packageName)).contains(wanted)) found.add(ai);
+            apps = found;
+            notifyDataSetChanged();
+        }
+        String letters() {
+            StringBuilder out = new StringBuilder();
+            for (ApplicationInfo ai : apps) out.append(initial(labelCache.get(ai.packageName)));
+            return out.toString();
+        }
+        // Primeiro app da letra; se não houver, o da próxima letra disponível.
+        int positionFor(char letter) {
+            for (int l = AlphabetIndexView.LETTERS.indexOf(letter); l < AlphabetIndexView.LETTERS.length(); l++)
+                for (int i = 0; i < apps.size(); i++)
+                    if (initial(labelCache.get(apps.get(i).packageName)) == AlphabetIndexView.LETTERS.charAt(l)) return i;
+            return Math.max(0, apps.size() - 1);
+        }
         @Override public int getCount() { return apps.size(); }
-        @Override public Object getItem(int position) { return apps.get(position); }
+        @Override public ApplicationInfo getItem(int position) { return apps.get(position); }
         @Override public long getItemId(int position) { return position; }
         @Override public View getView(int position, View tile, ViewGroup parent) {
             Holder h;
@@ -544,7 +676,7 @@ public class MainActivity extends Activity {
                 box.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
                 h = new Holder();
                 h.image = new ImageView(MainActivity.this); h.image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                box.addView(h.image, new LinearLayout.LayoutParams(iconSize(), iconSize()));
+                box.addView(h.image, new LinearLayout.LayoutParams(libraryIconSize(), libraryIconSize()));
                 h.name = text("", 17, WHITE, true); styleName(h.name);
                 LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(-1, -2); np.topMargin = dp(4); box.addView(h.name, np);
                 box.setTag(h);
@@ -568,6 +700,76 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Desconta a faixa do índice para o ícone caber em telas estreitas.
+    private int libraryIconSize() {
+        int column = (getResources().getDisplayMetrics().widthPixels - dp(28 + 28 + 8 + 8)) / 2;
+        return Math.min(iconSize(), column - dp(8));
+    }
+
+    private EditText searchBar() {
+        EditText field = new EditText(this);
+        field.setHint("Pesquisar aplicativos");
+        field.setTextColor(WHITE);
+        field.setHintTextColor(0xFF9E9E9E);
+        field.setTextSize(18);
+        field.setSingleLine(true);
+        field.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        field.setBackground(bg(0xFF1B1B1B, 0xFF5A5A5A, 1, 26));
+        field.setPadding(dp(20), 0, dp(20), 0);
+        return field;
+    }
+
+    private void filterLibrary(GridView grid, AlphabetIndexView index, TextView empty) {
+        LibraryAdapter adapter = (LibraryAdapter) grid.getAdapter();
+        if (adapter == null || searchField == null) return;
+        adapter.filter(searchField.getText().toString());
+        grid.setSelection(0);
+        index.setAvailable(adapter.letters());
+        empty.setVisibility(adapter.getCount() == 0 ? View.VISIBLE : View.GONE);
+    }
+
+    private void openFromLibrary(String pkg) {
+        hideKeyboard();
+        launch(pkg);
+        if (searchField != null) searchField.setText("");
+    }
+
+    private void hideKeyboard() {
+        if (searchField == null || !searchField.hasFocus()) return;
+        InputMethodManager keyboard = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        keyboard.hideSoftInputFromWindow(searchField.getWindowToken(), 0);
+        searchField.clearFocus();
+    }
+
+    // No Android 15+ o conteúdo passa por trás das barras do sistema e do teclado.
+    private void applyInsets(View page) {
+        page.setOnApplyWindowInsetsListener((v, insets) -> {
+            int left, top, right, bottom;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                left = i.left; top = i.top; right = i.right; bottom = i.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft(); top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight(); bottom = insets.getSystemWindowInsetBottom();
+            }
+            v.setPadding(dp(14) + left, dp(12) + top, dp(14) + right, dp(12) + bottom);
+            return insets;
+        });
+    }
+
+    // Minúsculas e sem acentos, para "musica" encontrar "Música".
+    private static String normalize(String value) {
+        if (value == null) return "";
+        return Normalizer.normalize(value.trim(), Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT);
+    }
+
+    private static char initial(String label) {
+        String n = normalize(label);
+        char c = n.isEmpty() ? '#' : Character.toUpperCase(n.charAt(0));
+        return c >= 'A' && c <= 'Z' ? c : '#';
+    }
+
     // Guarda o ícone já no tamanho exibido (120dp).
     private Bitmap loadIcon(ApplicationInfo ai) {
         Bitmap cached = iconCache.get(ai.packageName);
@@ -589,9 +791,27 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        if (!editing && !libraryVisible) {
-            if (event.getAction() == MotionEvent.ACTION_DOWN) { globalDownY = event.getY(); globalSwipeHandled = false; }
-            else if (event.getAction() == MotionEvent.ACTION_UP && globalDownY - event.getY() > dp(75)) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) longPressFired = false;
+        // Depois de abrir as configurações, ignora o resto do mesmo toque.
+        else if (longPressFired) return true;
+
+        // Só na tela inicial: rolar listas de outras telas não abre a biblioteca.
+        if (onHome && !libraryVisible) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                globalDownY = event.getY(); globalSwipeHandled = false;
+                pressX = event.getX(); pressY = event.getY();
+                handler.removeCallbacks(homeLongPress);
+                if (!hitsLongClickable(root, event.getRawX(), event.getRawY()))
+                    handler.postDelayed(homeLongPress, SETTINGS_PRESS_MS);
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (Math.abs(event.getX() - pressX) > dp(24) || Math.abs(event.getY() - pressY) > dp(24))
+                    handler.removeCallbacks(homeLongPress);
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                    || action == MotionEvent.ACTION_POINTER_DOWN) {
+                handler.removeCallbacks(homeLongPress);
+            }
+            if (action == MotionEvent.ACTION_UP && globalDownY - event.getY() > dp(75)) {
                 globalSwipeHandled = true;
                 // Cancela o toque na tela de baixo, para não disparar toque longo depois.
                 MotionEvent cancel = MotionEvent.obtain(event); cancel.setAction(MotionEvent.ACTION_CANCEL);
