@@ -244,7 +244,10 @@ public class MainActivity extends Activity {
         if (prefs.getBoolean(KEY_CLOCK, true)) {
             LinearLayout panel = column(); panel.setGravity(Gravity.CENTER); 
             panel.setBackground(bg(0xC0101010, 0x33FFFFFF, 1, 24));
-            clockView = text("--:--", 54, WHITE, true); panel.addView(clockView, new LinearLayout.LayoutParams(-1, -2));
+            clockView = text("--:--", 54, WHITE, true);
+            // Em dp: o tamanho da fonte do sistema não estoura a altura fixa do painel.
+            clockView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 88);
+            clockView.setIncludeFontPadding(false); panel.addView(clockView, new LinearLayout.LayoutParams(-1, -2));
             SimpleDateFormat date = new SimpleDateFormat("EEEE, d 'de' MMMM", new Locale("pt", "BR"));
             date.setTimeZone(TimeZone.getTimeZone("America/Sao_Paulo"));
             panel.addView(text(date.format(new Date()), 15, 0xFFD0D0D0, false), new LinearLayout.LayoutParams(-1, -2));
@@ -448,7 +451,7 @@ public class MainActivity extends Activity {
         addSetting("Restaurar painel superior", "Reativar o relógio digital", () -> { prefs.edit().putBoolean(KEY_CLOCK,true).apply(); Toast.makeText(this,"Painel restaurado",Toast.LENGTH_SHORT).show(); });
         addSetting("Papel de parede", "Padrão, imagem ou cor sólida", this::showWallpaperOptions);
         addSetting("Biblioteca de aplicativos", "Ver todos os aplicativos instalados", this::showLibrary);
-        addSetting("Sobre", "MinimoJr 1.0.4", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.4\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
+        addSetting("Sobre", "MinimoJr 1.0.6", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.6\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
         addSetting("Voltar à tela inicial", "", this::showHome);
     }
     private void addSetting(String title, String subtitle, Runnable action) {
@@ -803,6 +806,7 @@ public class MainActivity extends Activity {
 
         View content = findViewById(android.R.id.content);
         libraryView = page;
+        setHomeContentVisible(false); // some já no início da transição
         page.setTranslationY(content.getHeight());
         applyInsets(page);
         addContentView(page, new ViewGroup.LayoutParams(-1, -1));
@@ -810,9 +814,7 @@ public class MainActivity extends Activity {
         page.requestFocus();
         // Começa depois do primeiro layout, para a montagem não comer quadros da animação.
         page.post(() -> page.animate().translationY(0f).setDuration(240)
-                .setInterpolator(new DecelerateInterpolator(1.5f))
-                .withEndAction(() -> { if (libraryView == page && libraryVisible) setHomeContentVisible(false); })
-                .start());
+                .setInterpolator(new DecelerateInterpolator(1.5f)).start());
     }
 
     private void closeLibrary() {
