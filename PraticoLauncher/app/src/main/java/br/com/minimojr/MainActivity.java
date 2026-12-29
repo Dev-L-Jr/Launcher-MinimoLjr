@@ -334,7 +334,7 @@ public class MainActivity extends Activity {
         root.setOnTouchListener((v,e)->{
             if(e.getAction()==MotionEvent.ACTION_DOWN) return true;
             if(e.getAction()==MotionEvent.ACTION_UP) {
-                if(e.getY()<dp(30)) showHome();
+                if(e.getY()<dp(30)) closeLibrary();
                 return true;
             }
             return true;
