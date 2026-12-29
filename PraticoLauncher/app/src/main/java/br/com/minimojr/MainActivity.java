@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "launcher_settings";
     private static final String KEY_APPS = "home_apps";
     private static final String KEY_CLOCK = "clock_visible";
+    private static final String EMPTY_SLOT = "-"; // posição sem aplicativo
     private static final int NAVY = Color.rgb(16, 16, 16);
     private static final int BLACK = Color.rgb(5, 5, 5);
     private static final int WHITE = Color.WHITE;
@@ -88,7 +89,8 @@ public class MainActivity extends Activity {
     private LinearLayout root;
     private boolean editing = false;
     private boolean libraryVisible = false;
-    private String draggedPackage;
+    private int draggedSlot = -1;
+    private ScrollView editScroll;
     private static final int PICK_WALLPAPER = 1;
     private static final String WALLPAPER_FILE = "wallpaper.jpg";
     private Bitmap wallpaper;
@@ -194,7 +196,11 @@ public class MainActivity extends Activity {
         GridLayout grid = new GridLayout(this); grid.setColumnCount(2); grid.setUseDefaultMargins(false);
         List<String> packages = homePackages();
         for (String pkg : packages) {
-            ApplicationInfo ai = findApp(pkg); if (ai != null) grid.addView(appTile(ai, false, grid), tileParams());
+            ApplicationInfo ai = findApp(pkg);
+            if (ai != null) grid.addView(appTile(ai, false, grid), tileParams());
+            else { // mantém o lugar, para os demais não mudarem de posição
+                View gap = emptyTile(); gap.setVisibility(View.INVISIBLE); grid.addView(gap, tileParams());
+            }
         }
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(false); scroll.addView(grid);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -228,22 +234,12 @@ public class MainActivity extends Activity {
         if (!editMode && wallpaper != null) name.setShadowLayer(dp(3), 0, dp(1), 0xFF000000);
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(-1, -2); np.topMargin = dp(4); tile.addView(name, np);
         if (editMode) {
-            tile.setTag(ai.packageName);
             tile.setOnLongClickListener(v -> {
-                draggedPackage = ai.packageName;
+                draggedSlot = parent.indexOfChild(v);
                 ClipData data = ClipData.newPlainText("package", ai.packageName);
                 v.startDragAndDrop(data, new View.DragShadowBuilder(v), v, 0); return true;
             });
-            tile.setOnDragListener((v,event) -> {
-                if (event.getAction() == DragEvent.ACTION_DRAG_STARTED) return true;
-                if (event.getAction() == DragEvent.ACTION_DRAG_ENTERED) { v.setAlpha(0.55f); return true; }
-                if (event.getAction() == DragEvent.ACTION_DRAG_EXITED) { v.setAlpha(1f); return true; }
-                if (event.getAction() == DragEvent.ACTION_DROP) {
-                    v.setAlpha(1f); String target = (String)v.getTag(); reorder(draggedPackage, target); return true;
-                }
-                if (event.getAction() == DragEvent.ACTION_DRAG_ENDED) v.setAlpha(1f);
-                return true;
-            });
+            setupSlot(tile, parent, false);
         } else {
             tile.setOnClickListener(v -> launch(ai.packageName));
             tile.setOnLongClickListener(v -> { showAppActions(ai); return true; });
@@ -251,10 +247,70 @@ public class MainActivity extends Activity {
         return tile;
     }
 
-    private void reorder(String from, String to) {
-        if (from == null || from.equals(to)) return;
-        List<String> list = homePackages(); int a = list.indexOf(from), b = list.indexOf(to);
-        if (a >= 0 && b >= 0) { list.remove(a); b = list.indexOf(to); list.add(Math.max(0,b), from); savePackages(list); showEditHome(); }
+    // Na edição: toque abre as opções do slot; soltar um app aqui o reposiciona.
+    private void setupSlot(View tile, GridLayout parent, boolean empty) {
+        tile.setOnClickListener(v -> {
+            int slot = parent.indexOfChild(v);
+            if (empty) chooseAppForSlot(slot); else showSlotActions(slot);
+        });
+        tile.setOnDragListener((v,event) -> {
+            if (event.getAction() == DragEvent.ACTION_DRAG_ENTERED) v.setAlpha(0.55f);
+            else if (event.getAction() == DragEvent.ACTION_DRAG_EXITED || event.getAction() == DragEvent.ACTION_DRAG_ENDED) v.setAlpha(1f);
+            else if (event.getAction() == DragEvent.ACTION_DROP) {
+                v.setAlpha(1f); reorder(draggedSlot, parent.indexOfChild(v));
+            }
+            return true;
+        });
+    }
+
+    private View emptyTile() {
+        LinearLayout tile = column(); tile.setGravity(Gravity.CENTER); tile.setPadding(dp(4), dp(6), dp(4), dp(6));
+        tile.setBackground(bg(0xFF121212, 0xFF5A5A5A, 1, 14));
+        tile.addView(text("+", 40, 0xFF9E9E9E, false), new LinearLayout.LayoutParams(iconSize(), iconSize()));
+        TextView name = text("Vazio", 17, 0xFF9E9E9E, true); styleName(name);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(-1, -2); np.topMargin = dp(4); tile.addView(name, np);
+        return tile;
+    }
+
+    private void showSlotActions(int slot) {
+        ApplicationInfo ai = findApp(homePackages().get(slot));
+        if (ai == null) return;
+        new AlertDialog.Builder(this).setTitle(label(ai))
+            .setItems(new String[]{"Substituir", "Limpar slot"}, (d,which) -> {
+                if (which == 0) chooseAppForSlot(slot);
+                else { List<String> l = homePackages(); l.set(slot, EMPTY_SLOT); savePackages(l); refreshEditHome(); }
+            }).show();
+    }
+
+    private void chooseAppForSlot(int slot) {
+        List<ApplicationInfo> apps = installedApps();
+        String[] names = new String[apps.size()];
+        for (int i = 0; i < names.length; i++) names[i] = label(apps.get(i));
+        new AlertDialog.Builder(this).setTitle("Escolher aplicativo").setItems(names, (d,which) -> {
+            List<String> l = homePackages();
+            String chosen = apps.get(which).packageName;
+            int current = l.indexOf(chosen);
+            // Se o app já está em outro slot, os dois trocam de lugar (sem duplicar).
+            if (current >= 0) l.set(current, l.get(slot));
+            l.set(slot, chosen);
+            savePackages(l); refreshEditHome();
+        }).setNegativeButton("Cancelar", null).show();
+    }
+
+    private void reorder(int from, int to) {
+        List<String> list = homePackages();
+        if (from < 0 || to < 0 || from >= list.size() || to >= list.size() || from == to) return;
+        if (findApp(list.get(to)) == null) Collections.swap(list, from, to); // slot vazio: move sem deslocar os outros
+        else list.add(to, list.remove(from));
+        savePackages(list); refreshEditHome();
+    }
+
+    // Redesenha a edição sem voltar a rolagem para o topo.
+    private void refreshEditHome() {
+        int y = editScroll == null ? 0 : editScroll.getScrollY();
+        showEditHome();
+        ScrollView scroll = editScroll;
+        scroll.post(() -> scroll.scrollTo(0, y));
     }
     private ApplicationInfo findApp(String pkg) {
         try { return getPackageManager().getApplicationInfo(pkg, 0); } catch (Exception e) { return null; }
@@ -266,9 +322,13 @@ public class MainActivity extends Activity {
     private void showAppActions(ApplicationInfo ai) {
         new AlertDialog.Builder(this).setTitle(label(ai)).setItems(new String[]{"Abrir", "Remover da tela inicial", "Desinstalar"}, (d,which) -> {
             if (which == 0) launch(ai.packageName);
-            else if (which == 1) { List<String> l=homePackages(); l.remove(ai.packageName); savePackages(l); showHome(); }
+            else if (which == 1) { clearFromHome(ai.packageName); showHome(); }
             else uninstall(ai.packageName);
         }).show();
+    }
+    private void clearFromHome(String pkg) {
+        List<String> l = homePackages(); int slot = l.indexOf(pkg);
+        if (slot >= 0) { l.set(slot, EMPTY_SLOT); savePackages(l); }
     }
     private void uninstall(String pkg) {
         try { Intent i = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)); startActivity(i); }
@@ -329,17 +389,17 @@ public class MainActivity extends Activity {
     }
 
     private void showSettings() {
-        handler.removeCallbacks(clockTick); base(NAVY);
+        editing = false; handler.removeCallbacks(clockTick); base(NAVY);
         ScrollView scroll = new ScrollView(this); LinearLayout list = column(); scroll.addView(list);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
         root = list; // as opções entram na área rolável
         root.addView(text("Configurações", 30, WHITE, true), new LinearLayout.LayoutParams(-1, dp(76)));
-        addSetting("Editar tela inicial", "Arraste os aplicativos para reorganizar", this::showEditHome);
+        addSetting("Editar tela inicial", "Reorganize, substitua ou limpe os slots", this::showEditHome);
         addSetting("Configurar aplicativos principais", "Escolha quais aplicativos aparecem", this::showAppPicker);
         addSetting("Restaurar painel superior", "Reativar o relógio digital", () -> { prefs.edit().putBoolean(KEY_CLOCK,true).apply(); Toast.makeText(this,"Painel restaurado",Toast.LENGTH_SHORT).show(); });
         addSetting("Papel de parede", "Usar uma imagem na tela inicial", this::showWallpaperOptions);
         addSetting("Biblioteca de aplicativos", "Ver todos os aplicativos instalados", this::showLibrary);
-        addSetting("Sobre", "MinimoJr 1.0.1", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.1\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
+        addSetting("Sobre", "MinimoJr 1.0.2", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.2\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
         addSetting("Voltar à tela inicial", "", this::showHome);
     }
     private void addSetting(String title, String subtitle, Runnable action) {
@@ -354,17 +414,17 @@ public class MainActivity extends Activity {
         List<ApplicationInfo> apps=installedApps(); List<String> selected=homePackages();
         for (ApplicationInfo ai:apps) {
             CheckBox cb=new CheckBox(this); cb.setText(label(ai)); cb.setTextSize(18); cb.setTextColor(WHITE); cb.setButtonTintList(android.content.res.ColorStateList.valueOf(0xFFFFFFFF)); cb.setPadding(dp(8),dp(9),dp(8),dp(9)); cb.setChecked(selected.contains(ai.packageName));
-            cb.setOnCheckedChangeListener((button,checked)->{ List<String> l=homePackages(); if(checked&&!l.contains(ai.packageName))l.add(ai.packageName); if(!checked)l.remove(ai.packageName); savePackages(l); }); list.addView(cb);
+            cb.setOnCheckedChangeListener((button,checked)->{ List<String> l=homePackages(); if(checked&&!l.contains(ai.packageName)){ int free=l.indexOf(EMPTY_SLOT); if(free>=0)l.set(free,ai.packageName); else l.add(ai.packageName); savePackages(l); } if(!checked)clearFromHome(ai.packageName); }); list.addView(cb);
         }
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1)); addSetting("Concluir", "Salvar e voltar", this::showSettings);
     }
     private void showEditHome() {
         editing=true; handler.removeCallbacks(clockTick); base(BLACK);
         TextView title=text("EDITAR TELA INICIAL",22,WHITE,true); title.setBackground(bg(0xFF1B1B1B,0xFFFFFFFF,2,10)); root.addView(title,new LinearLayout.LayoutParams(-1,dp(54)));
-        TextView info=text("Segure um aplicativo e arraste até outro espaço.",14,0xFFBDBDBD,false); root.addView(info);
+        TextView info=text("Toque em um slot para substituir ou limpar. Segure e arraste para mover.",14,0xFFBDBDBD,false); root.addView(info);
         GridLayout grid=new GridLayout(this); grid.setColumnCount(2);
-        for(String pkg:homePackages()){ApplicationInfo ai=findApp(pkg);if(ai!=null)grid.addView(appTile(ai,true,grid),tileParams());}
-        ScrollView scroll=new ScrollView(this); scroll.addView(grid); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        for(String pkg:homePackages()){ApplicationInfo ai=findApp(pkg);if(ai!=null)grid.addView(appTile(ai,true,grid),tileParams());else{View gap=emptyTile();setupSlot(gap,grid,true);grid.addView(gap,tileParams());}}
+        ScrollView scroll=new ScrollView(this); editScroll=scroll; scroll.addView(grid); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         addSetting("Concluir edição", "", this::showSettings);
     }
     private void showWallpaperOptions() {

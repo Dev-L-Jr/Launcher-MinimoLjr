@@ -24,7 +24,7 @@ Envie o conteúdo deste projeto para um repositório GitHub e execute o workflow
 - Swipe up: biblioteca.
 - Na biblioteca: pesquisa no topo e índice alfabético à direita (toque ou arraste).
 - Pressionamento longo em um app: menu com abrir, remover da tela inicial e desinstalar.
-- Na edição, pressione e arraste um app sobre outro para alterar a ordem.
+- Na edição, toque em um slot para substituir ou limpar; pressione e arraste para mover.
 
 ## Observação
 
