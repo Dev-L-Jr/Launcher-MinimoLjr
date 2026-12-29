@@ -94,6 +94,9 @@ public class MainActivity extends Activity {
     private int draggedSlot = -1;
     private ScrollView editScroll;
     private static final int PICK_WALLPAPER = 1;
+    // Fundo: "default" (imagem do app), "image" (escolhida) ou "color" (cor sólida).
+    private static final String KEY_BACKGROUND = "background_mode";
+    private static final String KEY_COLOR = "background_color";
     private static final int REQUEST_HOME_ROLE = 2;
     private boolean pickingSlot = false;
     private static final String WALLPAPER_FILE = "wallpaper.jpg";
@@ -434,7 +437,7 @@ public class MainActivity extends Activity {
     }
 
     private void showSettings() {
-        editing = false; handler.removeCallbacks(clockTick); base(NAVY);
+        editing = false; libraryVisible = false; handler.removeCallbacks(clockTick); base(NAVY);
         ScrollView scroll = new ScrollView(this); LinearLayout list = column(); scroll.addView(list);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
         root = list; // as opções entram na área rolável
@@ -443,9 +446,9 @@ public class MainActivity extends Activity {
         addSetting("Editar tela inicial", "Reorganize, substitua ou limpe os slots", this::showEditHome);
         addSetting("Configurar aplicativos principais", "Escolha quais aplicativos aparecem", this::showAppPicker);
         addSetting("Restaurar painel superior", "Reativar o relógio digital", () -> { prefs.edit().putBoolean(KEY_CLOCK,true).apply(); Toast.makeText(this,"Painel restaurado",Toast.LENGTH_SHORT).show(); });
-        addSetting("Papel de parede", "Usar uma imagem na tela inicial", this::showWallpaperOptions);
+        addSetting("Papel de parede", "Padrão, imagem ou cor sólida", this::showWallpaperOptions);
         addSetting("Biblioteca de aplicativos", "Ver todos os aplicativos instalados", this::showLibrary);
-        addSetting("Sobre", "MinimoJr 1.0.3", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.3\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
+        addSetting("Sobre", "MinimoJr 1.0.4", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.4\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
         addSetting("Voltar à tela inicial", "", this::showHome);
     }
     private void addSetting(String title, String subtitle, Runnable action) {
@@ -553,9 +556,45 @@ public class MainActivity extends Activity {
     }
     private void showWallpaperOptions() {
         new AlertDialog.Builder(this).setTitle("Papel de parede")
-            .setItems(new String[]{"Escolher imagem", "Remover (fundo preto)"}, (d,which) -> {
-                if (which == 0) pickWallpaper(); else removeWallpaper();
+            .setItems(new String[]{"Padrão do MinimoJr", "Escolher imagem", "Cor sólida"}, (d,which) -> {
+                if (which == 0) useDefaultWallpaper(); else if (which == 1) pickWallpaper(); else chooseSolidColor();
             }).show();
+    }
+    private String backgroundMode() {
+        // Quem já tinha escolhido uma imagem em versão anterior continua com ela.
+        boolean custom = new File(getFilesDir(), WALLPAPER_FILE).exists();
+        return prefs.getString(KEY_BACKGROUND, custom ? "image" : "default");
+    }
+    // Só cores escuras, para os textos brancos continuarem visíveis.
+    private void chooseSolidColor() {
+        String[] names = {"Preto", "Grafite", "Azul noite", "Verde escuro", "Vinho", "Roxo escuro"};
+        int[] colors = {0xFF000000, 0xFF1E1E20, 0xFF0F1A30, 0xFF10281C, 0xFF351018, 0xFF23143A};
+        LinearLayout list = column(); list.setPadding(dp(20), dp(8), dp(20), dp(8));
+        ScrollView scroll = new ScrollView(this); scroll.addView(list);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Cor sólida").setView(scroll)
+            .setNegativeButton("Cancelar", null).create();
+        for (int i = 0; i < names.length; i++) {
+            int color = colors[i];
+            LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(0, dp(8), 0, dp(8));
+            View swatch = new View(this); swatch.setBackground(bg(color, 0x99FFFFFF, 1, 18));
+            row.addView(swatch, new LinearLayout.LayoutParams(dp(36), dp(36)));
+            TextView name = text(names[i], 18, WHITE, false); name.setPadding(dp(16), 0, 0, 0); row.addView(name);
+            row.setOnClickListener(v -> {
+                prefs.edit().putString(KEY_BACKGROUND, "color").putInt(KEY_COLOR, color).apply();
+                wallpaper = null;
+                appLoader.execute(() -> new File(getFilesDir(), WALLPAPER_FILE).delete());
+                Toast.makeText(this, "Cor aplicada", Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+            });
+            list.addView(row);
+        }
+        dialog.show();
+    }
+    private void useDefaultWallpaper() {
+        prefs.edit().putString(KEY_BACKGROUND, "default").apply();
+        appLoader.execute(() -> new File(getFilesDir(), WALLPAPER_FILE).delete());
+        loadWallpaper();
+        Toast.makeText(this, "Papel de parede padrão aplicado", Toast.LENGTH_SHORT).show();
     }
     // O seletor do sistema entrega só a imagem escolhida, sem pedir permissão de armazenamento.
     private void pickWallpaper() {
@@ -578,7 +617,10 @@ public class MainActivity extends Activity {
                     if (!b.compress(Bitmap.CompressFormat.JPEG, 92, out)) throw new java.io.IOException();
                 }
                 if (!temp.renameTo(new File(getFilesDir(), WALLPAPER_FILE))) throw new java.io.IOException();
-                handler.post(() -> setWallpaperBitmap(b, "Papel de parede aplicado"));
+                handler.post(() -> {
+                    prefs.edit().putString(KEY_BACKGROUND, "image").apply();
+                    setWallpaperBitmap(b, "Papel de parede aplicado");
+                });
             } catch (Exception | OutOfMemoryError e) {
                 temp.delete();
                 handler.post(() -> Toast.makeText(this, "Não foi possível usar essa imagem", Toast.LENGTH_SHORT).show());
@@ -598,11 +640,15 @@ public class MainActivity extends Activity {
         });
     }
     private void loadWallpaper() {
-        File file = new File(getFilesDir(), WALLPAPER_FILE);
-        if (!file.exists()) return;
+        String mode = backgroundMode();
+        if (mode.equals("color")) return;
         appLoader.execute(() -> {
+            File file = new File(getFilesDir(), WALLPAPER_FILE);
             try {
-                Bitmap b = decodeForScreen(ImageDecoder.createSource(file));
+                ImageDecoder.Source source = mode.equals("image") && file.exists()
+                        ? ImageDecoder.createSource(file)
+                        : ImageDecoder.createSource(getResources(), R.drawable.wallpaper_default);
+                Bitmap b = decodeForScreen(source);
                 handler.post(() -> setWallpaperBitmap(b, null));
             } catch (Exception | OutOfMemoryError ignored) {}
         });
@@ -613,14 +659,11 @@ public class MainActivity extends Activity {
         if (onHome) { boolean open = libraryVisible; if (!open) showHome(); else homeStale = true; }
         if (message != null) Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
-    private void removeWallpaper() {
-        appLoader.execute(() -> {
-            new File(getFilesDir(), WALLPAPER_FILE).delete();
-            handler.post(() -> setWallpaperBitmap(null, "Papel de parede removido"));
-        });
-    }
     // Preenche a tela cortando as sobras, sem distorcer a imagem.
     private void applyWallpaper() {
+        if (backgroundMode().equals("color")) {
+            root.setBackgroundColor(prefs.getInt(KEY_COLOR, BLACK)); return;
+        }
         if (wallpaper == null) return;
         Bitmap image = wallpaper;
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -656,18 +699,27 @@ public class MainActivity extends Activity {
 
     // A biblioteca desliza por cima da tela atual. Só a posição é animada.
     private void showLibrary() {
+        if (!onHome) showHome(); // o papel de parede fica atrás da transparência
         handler.removeCallbacks(clockTick);
         removeLibrary();
         libraryVisible = true;
 
         LinearLayout page = column();
-        page.setBackgroundColor(Color.rgb(10, 10, 10));
+        page.setBackgroundColor(0xB30A0A0A); // cerca de 70% de opacidade
         page.setPadding(dp(14), dp(12), dp(14), dp(12));
         EditText search = searchBar();
         searchField = search;
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, dp(52));
-        sp.setMargins(dp(4), dp(4), dp(4), dp(8));
-        page.addView(search, sp);
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(search, new LinearLayout.LayoutParams(0, dp(52), 1));
+        TextView more = text("•••", 18, WHITE, true);
+        more.setBackground(bg(0xFF1B1B1B, 0xFF5A5A5A, 1, 26));
+        more.setContentDescription("Configurações");
+        more.setOnClickListener(v -> { hideKeyboard(); showSettings(); });
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(52), dp(52));
+        mp.leftMargin = dp(8); top.addView(more, mp);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
+        tp.setMargins(dp(4), dp(4), dp(4), dp(8));
+        page.addView(top, tp);
         page.setFocusableInTouchMode(true); // evita abrir o teclado sozinho
 
         // GridView cria apenas os itens visíveis e os reaproveita na rolagem.
@@ -758,7 +810,9 @@ public class MainActivity extends Activity {
         page.requestFocus();
         // Começa depois do primeiro layout, para a montagem não comer quadros da animação.
         page.post(() -> page.animate().translationY(0f).setDuration(240)
-                .setInterpolator(new DecelerateInterpolator(1.5f)).start());
+                .setInterpolator(new DecelerateInterpolator(1.5f))
+                .withEndAction(() -> { if (libraryView == page && libraryVisible) setHomeContentVisible(false); })
+                .start());
     }
 
     private void closeLibrary() {
@@ -766,6 +820,7 @@ public class MainActivity extends Activity {
         if (page == null || !libraryVisible) return;
         libraryVisible = false;
         hideKeyboard();
+        setHomeContentVisible(true);
         page.animate().translationY(page.getHeight()).setDuration(190)
                 .setInterpolator(new AccelerateInterpolator())
                 .withEndAction(() -> {
@@ -775,6 +830,12 @@ public class MainActivity extends Activity {
                     handler.removeCallbacks(clockTick);
                     if (clockView != null) handler.post(clockTick);
                 }).start();
+    }
+
+    // Esconde relógio e ícones (não o fundo) para não aparecerem através da biblioteca.
+    private void setHomeContentVisible(boolean visible) {
+        for (int i = 0; i < root.getChildCount(); i++)
+            root.getChildAt(i).setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
     }
 
     private void removeLibrary() {
