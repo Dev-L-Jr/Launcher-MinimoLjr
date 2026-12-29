@@ -10,6 +10,7 @@
         <activity
             android:name=".MainActivity"
             android:screenOrientation="portrait"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="stateHidden|adjustResize"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize"
             android:exported="true">
