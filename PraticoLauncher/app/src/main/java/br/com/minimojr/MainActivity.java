@@ -47,6 +47,8 @@ import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.graphics.Insets;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -97,8 +99,12 @@ public class MainActivity extends Activity {
     // Fundo: "default" (imagem do app), "image" (escolhida) ou "color" (cor sólida).
     private static final String KEY_BACKGROUND = "background_mode";
     private static final String KEY_COLOR = "background_color";
+    private static final String KEY_ICON_PX = "icon_size_px"; // 0 ou ausente = padrão
+    private static final String KEY_TEXT_PX = "name_size_px";
+    private static final int MIN_ICON_PX = 48, MIN_TEXT_PX = 10, MAX_TEXT_PX = 120;
     private static final int REQUEST_HOME_ROLE = 2;
     private boolean pickingSlot = false;
+    private WebView guideView;
     private static final String WALLPAPER_FILE = "wallpaper.jpg";
     private Bitmap wallpaper;
     private View libraryView;
@@ -128,6 +134,15 @@ public class MainActivity extends Activity {
             }
         }
     };
+
+    // Ignora "Tamanho da fonte" e "Tamanho de exibição" do Android dentro do launcher.
+    @Override protected void attachBaseContext(Context base) {
+        android.content.res.Configuration config =
+                new android.content.res.Configuration(base.getResources().getConfiguration());
+        config.fontScale = 1f;
+        config.densityDpi = android.util.DisplayMetrics.DENSITY_DEVICE_STABLE; // densidade de fábrica
+        super.attachBaseContext(base.createConfigurationContext(config));
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -212,6 +227,10 @@ public class MainActivity extends Activity {
         applyInsets(root);
         setContentView(root);
         root.requestApplyInsets();
+        if (guideView != null) { // a página anterior já saiu da tela
+            if (guideView.getParent() != null) ((ViewGroup) guideView.getParent()).removeView(guideView);
+            guideView.destroy(); guideView = null;
+        }
     }
     private List<ApplicationInfo> installedApps() {
         List<ApplicationInfo> all = getPackageManager().getInstalledApplications(PackageManager.GET_META_DATA);
@@ -279,9 +298,26 @@ public class MainActivity extends Activity {
     }
     // Metade da largura útil (descontadas as margens da tela e da célula).
     private int cellWidth() { return (getResources().getDisplayMetrics().widthPixels - dp(28)) / 2 - dp(8); }
-    private int iconSize() { return Math.min(dp(136), cellWidth() - dp(8)); }
+    private int iconSize() {
+        int custom = prefs.getInt(KEY_ICON_PX, 0);
+        return custom > 0 ? Math.min(custom, maxIconSize()) : defaultIconSize();
+    }
+    private int defaultIconSize() { return Math.min(dp(136), cellWidth() - dp(8)); }
+    // Maior ícone que cabe nas duas colunas da tela de apps (que tem o índice ao lado).
+    private int maxIconSize() {
+        return (getResources().getDisplayMetrics().widthPixels - dp(28 + 28 + 8 + 8)) / 2 - dp(8);
+    }
+    private int defaultNameSize() {
+        return Math.round(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 17,
+                getResources().getDisplayMetrics()));
+    }
+    private int nameSize() {
+        int custom = prefs.getInt(KEY_TEXT_PX, 0);
+        return custom > 0 ? custom : defaultNameSize();
+    }
     // Nome sempre com duas linhas de altura, para todas as linhas da grade ficarem alinhadas.
     private void styleName(TextView name) {
+        name.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, nameSize());
         name.setLines(2); name.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
     }
@@ -445,14 +481,84 @@ public class MainActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
         root = list; // as opções entram na área rolável
         root.addView(header("Configurações", "Deixe o MinimoJr do seu jeito"));
-        addSetting("Launcher padrão", isDefaultLauncher() ? "O MinimoJr já é o padrão" : "Definir o MinimoJr como tela inicial", this::openDefaultLauncherSettings);
+
+        addSection("Tela inicial");
         addSetting("Editar tela inicial", "Reorganize, substitua ou limpe os slots", this::showEditHome);
         addSetting("Configurar aplicativos principais", "Escolha quais aplicativos aparecem", this::showAppPicker);
         addSetting("Restaurar painel superior", "Reativar o relógio digital", () -> { prefs.edit().putBoolean(KEY_CLOCK,true).apply(); Toast.makeText(this,"Painel restaurado",Toast.LENGTH_SHORT).show(); });
+
+        addSection("Aparência");
         addSetting("Papel de parede", "Padrão, imagem ou cor sólida", this::showWallpaperOptions);
+        addSetting("Tamanho dos ícones", "Atual: " + iconSize() + " px",
+                () -> askSize("Tamanho dos ícones (px)", KEY_ICON_PX, iconSize(), MIN_ICON_PX, maxIconSize()));
+        addSetting("Tamanho dos textos", "Atual: " + nameSize() + " px",
+                () -> askSize("Tamanho dos nomes dos apps (px)", KEY_TEXT_PX, nameSize(), MIN_TEXT_PX, MAX_TEXT_PX));
+
+        addSection("Aplicativos");
         addSetting("Biblioteca de aplicativos", "Ver todos os aplicativos instalados", this::showLibrary);
-        addSetting("Sobre", "MinimoJr 1.0.6", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.6\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
-        addSetting("Voltar à tela inicial", "", this::showHome);
+
+        addSection("Sistema");
+        addSetting("Launcher padrão", isDefaultLauncher() ? "O MinimoJr já é o padrão" : "Definir o MinimoJr como tela inicial", this::openDefaultLauncherSettings);
+
+        addSection("Ajuda");
+        addSetting("Guia Fácil do WhatsApp", "Passo a passo com ilustrações", this::showGuide);
+
+        addSection("Sobre");
+        addSetting("Sobre", "MinimoJr 1.0.12", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.12\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
+
+        root.addView(pill("Voltar à tela inicial", this::showHome), pillParams());
+    }
+    // Página incluída no app (assets); o botão "Sair" fica fora dela, sempre visível.
+    private void showGuide() {
+        handler.removeCallbacks(clockTick); base(NAVY);
+        try {
+            WebView web = new WebView(this);
+            web.getSettings().setJavaScriptEnabled(true); // usado pelo zoom das ilustrações
+            web.getSettings().setAllowFileAccess(false);
+            web.setWebViewClient(new WebViewClient()); // os links internos ficam no app
+            web.loadUrl("file:///android_asset/guia_whatsapp.html");
+            guideView = web;
+            root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+            root.addView(pill("Sair", this::showSettings), pillParams());
+        } catch (Exception e) { // WebView do sistema desativado ou em atualização
+            showSettings();
+            Toast.makeText(this, "Não foi possível abrir o guia", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // O valor fica salvo nas preferências do aparelho.
+    private void askSize(String title, String key, int current, int min, int max) {
+        EditText field = new EditText(this);
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4)});
+        field.setText(String.valueOf(current));
+        field.setSelectAllOnFocus(true);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title)
+            .setMessage("Digite um valor de " + min + " a " + max)
+            .setView(field)
+            .setPositiveButton("Salvar", null)
+            .setNeutralButton("Padrão", (d, which) -> saveSize(key, 0))
+            .setNegativeButton("Cancelar", null).create();
+        dialog.show();
+        // Definido depois do show() para a janela não fechar com valor inválido.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            int value;
+            try { value = Integer.parseInt(field.getText().toString()); }
+            catch (NumberFormatException e) { value = -1; }
+            if (value < min || value > max) { field.setError("Use de " + min + " a " + max); return; }
+            dialog.dismiss();
+            saveSize(key, value);
+        });
+    }
+    private void saveSize(String key, int value) {
+        prefs.edit().putInt(key, value).apply();
+        iconCache.evictAll(); // os ícones são redesenhados no novo tamanho
+        showSettings();
+    }
+    private void addSection(String title) {
+        TextView t = text(title.toUpperCase(new Locale("pt", "BR")), 13, 0xFFB8B8B8, true);
+        t.setGravity(Gravity.START); t.setLetterSpacing(0.1f); t.setPadding(dp(8), dp(14), dp(8), dp(8));
+        root.addView(t);
     }
     private void addSetting(String title, String subtitle, Runnable action) {
         LinearLayout item=new LinearLayout(this); item.setGravity(Gravity.CENTER_VERTICAL); item.setPadding(dp(18),dp(14),dp(16),dp(14));
@@ -1065,5 +1171,5 @@ public class MainActivity extends Activity {
         return super.dispatchTouchEvent(event);
     }
 
-    @Override public void onBackPressed() { if(libraryVisible)closeLibrary(); else if(pickingSlot)refreshEditHome(); else if(editing)showSettings(); else showHome(); }
+    @Override public void onBackPressed() { if(libraryVisible)closeLibrary(); else if(guideView!=null)showSettings(); else if(pickingSlot)refreshEditHome(); else if(editing)showSettings(); else showHome(); }
 }
