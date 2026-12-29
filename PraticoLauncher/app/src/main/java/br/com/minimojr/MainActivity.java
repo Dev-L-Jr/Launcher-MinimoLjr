@@ -38,6 +38,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final String PREFS = "launcher_settings";
@@ -47,6 +49,9 @@ public class MainActivity extends Activity {
     private static final int BLACK = Color.rgb(5, 5, 5);
     private static final int WHITE = Color.WHITE;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService appLoader = Executors.newSingleThreadExecutor();
+    private volatile List<ApplicationInfo> cachedApps = null;
+    private volatile boolean appLoadRunning = false;
     private SharedPreferences prefs;
     private LinearLayout root;
     private boolean editing = false;
@@ -71,11 +76,13 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(NAVY);
         getWindow().setNavigationBarColor(NAVY);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        preloadApps();
         showHome();
     }
 
     @Override protected void onDestroy() {
         handler.removeCallbacks(clockTick);
+        appLoader.shutdownNow();
         super.onDestroy();
     }
 
@@ -259,18 +266,100 @@ public class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this); scroll.addView(grid); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         addSetting("Concluir edição", "", this::showSettings);
     }
+    // A consulta ao PackageManager acontece fora da thread de interface.
+    private void preloadApps() {
+        if (appLoadRunning || cachedApps != null) return;
+        appLoadRunning = true;
+        appLoader.execute(() -> {
+            List<ApplicationInfo> result;
+            try { result = installedApps(); }
+            catch (Exception e) { result = new ArrayList<>(); }
+            cachedApps = result;
+            appLoadRunning = false;
+        });
+    }
+
     private void showLibrary() {
-        handler.removeCallbacks(clockTick); libraryVisible=true; base(0xBF000000);
-        TextView title=text("Aplicativos",28,WHITE,true); root.addView(title,new LinearLayout.LayoutParams(-1,dp(62)));
-        GridLayout grid=new GridLayout(this); grid.setColumnCount(2);
-        for(ApplicationInfo ai:installedApps()) {
-            LinearLayout tile=(LinearLayout)appTile(ai,false,grid);
-            tile.setOnLongClickListener(v->{new AlertDialog.Builder(this).setTitle(label(ai)).setItems(new String[]{"Abrir","Desinstalar"},(d,w)->{if(w==0)launch(ai.packageName);else uninstall(ai.packageName);}).show();return true;});
+        handler.removeCallbacks(clockTick);
+        libraryVisible = true;
+        base(0xBF000000);
+
+        // A tela aparece imediatamente. A animação usa somente propriedades
+        // de composição (translação e opacidade), sem blur ou bitmap extra.
+        root.setAlpha(0.94f);
+        root.setTranslationY(dp(24));
+        root.animate().alpha(1f).translationY(0f).setDuration(180).start();
+
+        TextView title = text("Aplicativos",28,WHITE,true);
+        root.addView(title,new LinearLayout.LayoutParams(-1,dp(62)));
+        GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(2);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        scroll.addView(grid);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+
+        TextView loading = text("Carregando aplicativos...",14,0xFFBDBDBD,false);
+        root.addView(loading,new LinearLayout.LayoutParams(-1,dp(36)));
+
+        TextView back = text("Voltar",18,WHITE,true);
+        back.setPadding(0,dp(12),0,dp(12));
+        root.addView(back);
+        back.setOnClickListener(v -> showHome());
+
+        List<ApplicationInfo> ready = cachedApps;
+        if (ready != null) {
+            loading.setVisibility(View.GONE);
+            addLibraryAppsInBatches(ready, grid, 0);
+        } else {
+            preloadApps();
+            // Reconsulta em pequenos intervalos, sem bloquear o gesto nem a UI.
+            waitForApps(grid, loading);
+        }
+
+        root.setOnTouchListener((v,e)->{
+            if(e.getAction()==MotionEvent.ACTION_DOWN) return true;
+            if(e.getAction()==MotionEvent.ACTION_UP) {
+                if(e.getY()<dp(30)) showHome();
+                return true;
+            }
+            return true;
+        });
+    }
+
+    private void waitForApps(GridLayout grid, TextView loading) {
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!libraryVisible || grid.getParent() == null) return;
+                List<ApplicationInfo> ready = cachedApps;
+                if (ready != null) {
+                    loading.setVisibility(View.GONE);
+                    addLibraryAppsInBatches(ready, grid, 0);
+                } else {
+                    handler.postDelayed(this, 80);
+                }
+            }
+        }, 40);
+    }
+
+    // Adiciona poucos ícones por frame para evitar um congelamento quando
+    // existem muitos aplicativos instalados.
+    private void addLibraryAppsInBatches(List<ApplicationInfo> apps, GridLayout grid, int start) {
+        if (!libraryVisible || grid.getParent() == null) return;
+        int end = Math.min(start + 4, apps.size());
+        for (int i = start; i < end; i++) {
+            ApplicationInfo ai = apps.get(i);
+            LinearLayout tile = (LinearLayout) appTile(ai,false,grid);
+            tile.setOnLongClickListener(v -> {
+                new AlertDialog.Builder(this).setTitle(label(ai))
+                    .setItems(new String[]{"Abrir","Desinstalar"},(d,w)->{
+                        if(w==0) launch(ai.packageName); else uninstall(ai.packageName);
+                    }).show();
+                return true;
+            });
             grid.addView(tile,tileParams());
         }
-        ScrollView scroll=new ScrollView(this);scroll.addView(grid);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        TextView back=text("Voltar",18,WHITE,true); back.setPadding(0,dp(12),0,dp(12)); root.addView(back); back.setOnClickListener(v->showHome());
-        root.setOnTouchListener((v,e)->{if(e.getAction()==MotionEvent.ACTION_DOWN){return true;} if(e.getAction()==MotionEvent.ACTION_UP){if(e.getY()<dp(30))showHome();return true;}return true;});
+        if (end < apps.size()) handler.post(() -> addLibraryAppsInBatches(apps,grid,end));
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
