@@ -9,11 +9,11 @@ on:
 
 jobs:
   build:
-    name: Compilar MinimoJr
+    name: Compilar MinimoJr APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Baixar repositório
+      - name: Baixar código
         uses: actions/checkout@v4
 
       - name: Configurar Java 17
@@ -22,31 +22,25 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Instalar Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
       - name: Verificar estrutura
         run: |
-          echo "Arquivos encontrados:"
-          find . -maxdepth 4 -type f | sort | head -200
+          ls -la
+          test -f settings.gradle
+          test -f app/build.gradle
+          test -f app/src/main/AndroidManifest.xml
 
-      - name: Preparar Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Compilar APK
-        run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug
-          elif [ -f "./gradlew.bat" ]; then
-            echo "Gradle Wrapper incompleto."
-            exit 1
-          else
-            echo "Gradle Wrapper não encontrado."
-            exit 1
-          fi
+      - name: Compilar MinimoJr
+        run: gradle assembleDebug
 
       - name: Publicar APK
         uses: actions/upload-artifact@v4
         with:
           name: MinimoJr-1.0.0-APK
-          path: "**/build/outputs/apk/debug/*.apk"
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
