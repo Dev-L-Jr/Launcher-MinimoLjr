@@ -10,9 +10,14 @@ import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.ImageDecoder;
+import android.util.Size;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import java.io.IOException;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -45,11 +50,17 @@ public class MainActivity extends Activity {
     private static final String PREFS = "launcher_settings";
     private static final String KEY_APPS = "home_apps";
     private static final String KEY_CLOCK = "clock_visible";
+    private static final String KEY_CHARACTER_WALLPAPER = "character_wallpaper_uri";
+    private static final int REQUEST_CHARACTER_WALLPAPER = 741;
+    private static final long LIBRARY_IN_MS = 235L;
+    private static final long LIBRARY_OUT_MS = 165L;
     private static final int NAVY = Color.rgb(16, 16, 16);
     private static final int BLACK = Color.rgb(5, 5, 5);
     private static final int WHITE = Color.WHITE;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService appLoader = Executors.newSingleThreadExecutor();
+    private final ExecutorService wallpaperLoader = Executors.newSingleThreadExecutor();
+    private Runnable screenMotion;
     private volatile List<ApplicationInfo> cachedApps = null;
     private volatile boolean appLoadRunning = false;
     private SharedPreferences prefs;
@@ -83,6 +94,7 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy() {
         handler.removeCallbacks(clockTick);
         appLoader.shutdownNow();
+        wallpaperLoader.shutdownNow();
         super.onDestroy();
     }
 
@@ -127,6 +139,7 @@ public class MainActivity extends Activity {
 
     private void showHome() {
         editing = false; libraryVisible = false; handler.removeCallbacks(clockTick); base(BLACK);
+        loadCharacterWallpaper();
         if (prefs.getBoolean(KEY_CLOCK, true)) {
             LinearLayout panel = column(); panel.setGravity(Gravity.CENTER); panel.setBackground(bg(0xB8000000, 0, 0, 12));
             clockView = text("--:--", 54, WHITE, true); panel.addView(clockView, new LinearLayout.LayoutParams(-1, dp(132)));
@@ -238,6 +251,7 @@ public class MainActivity extends Activity {
         addSetting("Configurar aplicativos principais", "Escolha quais aplicativos aparecem", this::showAppPicker);
         addSetting("Restaurar painel superior", "Reativar o relógio digital", () -> { prefs.edit().putBoolean(KEY_CLOCK,true).apply(); Toast.makeText(this,"Painel restaurado",Toast.LENGTH_SHORT).show(); });
         addSetting("Biblioteca de aplicativos", "Ver todos os aplicativos instalados", this::showLibrary);
+        addSetting("Papel de parede de personagem", prefs.getString(KEY_CHARACTER_WALLPAPER, null) == null ? "Escolher imagem da galeria" : "Trocar imagem selecionada", this::chooseCharacterWallpaper);
         addSetting("Sobre", "MinimoJr 1.0.0", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.0\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
         addSetting("Voltar à tela inicial", "", this::showHome);
     }
@@ -286,9 +300,9 @@ public class MainActivity extends Activity {
 
         // A tela aparece imediatamente. A animação usa somente propriedades
         // de composição (translação e opacidade), sem blur ou bitmap extra.
-        root.setAlpha(0.94f);
-        root.setTranslationY(dp(24));
-        root.animate().alpha(1f).translationY(0f).setDuration(180).start();
+        root.setAlpha(1f);
+        root.setTranslationY(getResources().getDisplayMetrics().heightPixels);
+        animateLibrary(root, 0f, LIBRARY_IN_MS, true, null);
 
         TextView title = text("Aplicativos",28,WHITE,true);
         root.addView(title,new LinearLayout.LayoutParams(-1,dp(62)));
@@ -305,7 +319,7 @@ public class MainActivity extends Activity {
         TextView back = text("Voltar",18,WHITE,true);
         back.setPadding(0,dp(12),0,dp(12));
         root.addView(back);
-        back.setOnClickListener(v -> showHome());
+        back.setOnClickListener(v -> closeLibrary());
 
         List<ApplicationInfo> ready = cachedApps;
         if (ready != null) {
@@ -325,6 +339,87 @@ public class MainActivity extends Activity {
             }
             return true;
         });
+    }
+
+    private void animateLibrary(View panel, float target, long duration, boolean opening, Runnable end) {
+        if (screenMotion != null) panel.removeCallbacks(screenMotion);
+        final float from = panel.getTranslationY();
+        screenMotion = new Runnable() {
+            long started = -1L;
+            @Override public void run() {
+                if (panel != root || screenMotion != this) return;
+                long now = android.os.SystemClock.uptimeMillis();
+                if (started < 0L) started = now;
+                float t = Math.min(1f, (now - started) / (float) duration);
+                float eased = opening ? 1f - (1f - t) * (1f - t) : t * t * (3f - 2f * t);
+                panel.setTranslationY(from + (target - from) * eased);
+                if (t < 1f) panel.postOnAnimation(this);
+                else { screenMotion = null; panel.setTranslationY(target); if (end != null) end.run(); }
+            }
+        };
+        panel.postOnAnimation(screenMotion);
+    }
+
+    private void closeLibrary() {
+        if (!libraryVisible || root == null) { showHome(); return; }
+        final View oldRoot = root;
+        animateLibrary(oldRoot, getResources().getDisplayMetrics().heightPixels, LIBRARY_OUT_MS, false,
+                () -> { if (oldRoot == root) showHome(); });
+    }
+
+    private void chooseCharacterWallpaper() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(intent, REQUEST_CHARACTER_WALLPAPER);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "Não foi possível abrir a galeria", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void loadCharacterWallpaper() {
+        String saved = prefs.getString(KEY_CHARACTER_WALLPAPER, null);
+        if (saved == null || saved.isEmpty()) return;
+        final Uri uri = Uri.parse(saved);
+        wallpaperLoader.execute(() -> {
+            Bitmap bitmap = null;
+            try {
+                ImageDecoder.Source source = ImageDecoder.createSource(getContentResolver(), uri);
+                bitmap = ImageDecoder.decodeBitmap(source, (decoder, info, src) -> {
+                    Size size = info.getSize();
+                    int max = 1280;
+                    float scale = Math.min(1f, max / (float) Math.max(size.getWidth(), size.getHeight()));
+                    decoder.setTargetSize(Math.max(1, Math.round(size.getWidth() * scale)),
+                            Math.max(1, Math.round(size.getHeight() * scale)));
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_LOW_RAM);
+                });
+            } catch (IOException | RuntimeException ignored) {}
+            final Bitmap result = bitmap;
+            runOnUiThread(() -> {
+                if (result != null && root != null && !libraryVisible && !editing) {
+                    BitmapDrawable drawable = new BitmapDrawable(getResources(), result);
+                    drawable.setGravity(Gravity.FILL);
+                    root.setBackground(drawable);
+                }
+            });
+        });
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == REQUEST_CHARACTER_WALLPAPER && result == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                prefs.edit().putString(KEY_CHARACTER_WALLPAPER, uri.toString()).apply();
+                loadCharacterWallpaper();
+                Toast.makeText(this, "Papel de parede de personagem selecionado", Toast.LENGTH_SHORT).show();
+            } catch (RuntimeException e) {
+                Toast.makeText(this, "Não foi possível salvar o acesso à imagem", Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     private void waitForApps(GridLayout grid, TextView loading) {
@@ -364,13 +459,21 @@ public class MainActivity extends Activity {
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         if (!editing && !libraryVisible) {
-            if (event.getAction() == MotionEvent.ACTION_DOWN) { globalDownY = event.getY(); globalSwipeHandled = false; }
-            else if (event.getAction() == MotionEvent.ACTION_UP && globalDownY - event.getY() > dp(75)) {
-                globalSwipeHandled = true; showLibrary(); return true;
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                globalDownY = event.getY(); globalSwipeHandled = false;
+            } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
+                float drag = globalDownY - event.getY();
+                if (drag > dp(12) && root != null) root.setTranslationY(-Math.min(dp(54), drag * 0.22f));
+            } else if (event.getAction() == MotionEvent.ACTION_UP) {
+                float drag = globalDownY - event.getY();
+                if (drag > dp(75)) { globalSwipeHandled = true; showLibrary(); return true; }
+                if (root != null) root.animate().translationY(0f).setDuration(110).start();
+            } else if (event.getAction() == MotionEvent.ACTION_CANCEL) {
+                if (root != null) root.animate().translationY(0f).setDuration(110).start();
             }
         }
         return super.dispatchTouchEvent(event);
     }
 
-    @Override public void onBackPressed() { if(editing)showSettings(); else if(libraryVisible)showHome(); else showHome(); }
+    @Override public void onBackPressed() { if(editing)showSettings(); else if(libraryVisible)closeLibrary(); else showHome(); }
 }
