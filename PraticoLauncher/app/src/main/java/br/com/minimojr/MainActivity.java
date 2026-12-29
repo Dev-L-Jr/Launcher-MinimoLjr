@@ -339,7 +339,7 @@ public class MainActivity extends Activity {
         addSetting("Restaurar painel superior", "Reativar o relógio digital", () -> { prefs.edit().putBoolean(KEY_CLOCK,true).apply(); Toast.makeText(this,"Painel restaurado",Toast.LENGTH_SHORT).show(); });
         addSetting("Papel de parede", "Usar uma imagem na tela inicial", this::showWallpaperOptions);
         addSetting("Biblioteca de aplicativos", "Ver todos os aplicativos instalados", this::showLibrary);
-        addSetting("Sobre", "MinimoJr 1.0.0", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.0\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
+        addSetting("Sobre", "MinimoJr 1.0.1", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.1\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
         addSetting("Voltar à tela inicial", "", this::showHome);
     }
     private void addSetting(String title, String subtitle, Runnable action) {
