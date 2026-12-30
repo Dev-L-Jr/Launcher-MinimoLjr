@@ -21,7 +21,7 @@ Envie o conteúdo deste projeto para um repositório GitHub e execute o workflow
 - Toque: abrir aplicativo.
 - Pressionamento longo no painel: ocultar o relógio.
 - Pressionamento de 2 segundos em área livre da tela inicial: configurações.
-- Swipe up: biblioteca.
+- Puxar para a esquerda (40% da largura): biblioteca.
 - Na biblioteca: pesquisa no topo e índice alfabético à direita (toque ou arraste).
 - Pressionamento longo em um app: menu com abrir, remover da tela inicial e desinstalar.
 - Na edição, toque em um slot para substituir ou limpar; pressione e arraste para mover.

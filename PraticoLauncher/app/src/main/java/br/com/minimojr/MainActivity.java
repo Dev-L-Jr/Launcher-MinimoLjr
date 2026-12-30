@@ -104,8 +104,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_HOME_ROLE = 2;
     private boolean pickingSlot = false;
     private WebView guideView;
-    private ScrollView homeScroll, settingsScroll;
-    private boolean swipeOpensLibrary = true;
+    private ScrollView settingsScroll;
     private TextView dateView;
     // Atualiza a lista quando um app é instalado ou removido.
     private final android.content.BroadcastReceiver packageReceiver = new android.content.BroadcastReceiver() {
@@ -133,8 +132,9 @@ public class MainActivity extends Activity {
             (int) Math.min(Runtime.getRuntime().maxMemory() / 16, 12 * 1024 * 1024)) {
         @Override protected int sizeOf(String key, Bitmap value) { return value.getByteCount(); }
     };
-    private float globalDownY;
-    private boolean globalSwipeHandled = false;
+    private static final float LIBRARY_SWIPE = 0.40f; // fração da largura da tela
+    private float globalDownX, globalDownY;
+    private boolean sideSwipe = false;
     private static final long SETTINGS_PRESS_MS = 2000;
     private float pressX, pressY;
     private boolean longPressFired = false;
@@ -313,9 +313,8 @@ public class MainActivity extends Activity {
                 View gap = emptyTile(); gap.setVisibility(View.INVISIBLE); grid.addView(gap, tileParams());
             }
         }
-        ScrollView scroll = new ScrollView(this); homeScroll = scroll; scroll.setFillViewport(false); scroll.addView(grid);
+        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(false); scroll.addView(grid);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        root.setOnTouchListener(homeGestureListener());
     }
 
     private GridLayout.LayoutParams tileParams() {
@@ -462,16 +461,6 @@ public class MainActivity extends Activity {
             }
         };
     }
-    // O toque longo para configurações é tratado em dispatchTouchEvent.
-    private View.OnTouchListener homeGestureListener() {
-        final float[] y = new float[1];
-        return (v,e) -> {
-            if (e.getAction()==MotionEvent.ACTION_DOWN) y[0]=e.getY();
-            else if (e.getAction()==MotionEvent.ACTION_UP && y[0]-e.getY()>dp(65)) showLibrary();
-            return true;
-        };
-    }
-
     private void openSettingsByLongPress() {
         if (!onHome || libraryVisible) return;
         longPressFired = true;
@@ -533,7 +522,7 @@ public class MainActivity extends Activity {
         addSetting("Guia Fácil do WhatsApp", "Passo a passo com ilustrações", this::showGuide);
 
         addSection("Sobre");
-        addSetting("Sobre", "MinimoJr 1.0.13", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.13\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
+        addSetting("Sobre", "MinimoJr 1.0.14", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.14\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
 
         root.addView(pill("Voltar à tela inicial", this::showHome), pillParams());
     }
@@ -845,7 +834,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    // A biblioteca desliza por cima da tela atual. Só a posição é animada.
+    // A biblioteca entra pela direita, por cima da tela atual. Só a posição é animada.
     private void showLibrary() {
         if (!onHome) showHome(); // o papel de parede fica atrás da transparência
         handler.removeCallbacks(clockTick);
@@ -953,13 +942,13 @@ public class MainActivity extends Activity {
         View content = findViewById(android.R.id.content);
         libraryView = page;
         setHomeContentVisible(false); // some já no início da transição
-        page.setTranslationY(content.getHeight());
+        page.setTranslationX(content.getWidth());
         applyInsets(page);
         addContentView(page, new ViewGroup.LayoutParams(-1, -1));
         page.requestApplyInsets();
         page.requestFocus();
         // Começa depois do primeiro layout, para a montagem não comer quadros da animação.
-        page.post(() -> page.animate().translationY(0f).setDuration(240)
+        page.post(() -> page.animate().translationX(0f).setDuration(240)
                 .setInterpolator(new DecelerateInterpolator(1.5f)).start());
     }
 
@@ -969,7 +958,7 @@ public class MainActivity extends Activity {
         libraryVisible = false;
         hideKeyboard();
         setHomeContentVisible(true);
-        page.animate().translationY(page.getHeight()).setDuration(190)
+        page.animate().translationX(page.getWidth()).setDuration(190)
                 .setInterpolator(new AccelerateInterpolator())
                 .withEndAction(() -> {
                     if (libraryView != page) return;
@@ -1181,16 +1170,14 @@ public class MainActivity extends Activity {
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) longPressFired = false;
+        if (action == MotionEvent.ACTION_DOWN) { longPressFired = false; sideSwipe = false; }
         // Depois de abrir as configurações, ignora o resto do mesmo toque.
         else if (longPressFired) return true;
 
-        // Só na tela inicial: rolar listas de outras telas não abre a biblioteca.
+        // Só na tela inicial.
         if (onHome && !libraryVisible) {
             if (action == MotionEvent.ACTION_DOWN) {
-                globalDownY = event.getY(); globalSwipeHandled = false;
-                // Enquanto houver ícones abaixo, deslizar para cima só rola a tela.
-                swipeOpensLibrary = homeScroll == null || !homeScroll.canScrollVertically(1);
+                globalDownX = event.getX(); globalDownY = event.getY();
                 pressX = event.getX(); pressY = event.getY();
                 handler.removeCallbacks(homeLongPress);
                 if (!hitsLongClickable(root, event.getRawX(), event.getRawY()))
@@ -1198,16 +1185,23 @@ public class MainActivity extends Activity {
             } else if (action == MotionEvent.ACTION_MOVE) {
                 if (Math.abs(event.getX() - pressX) > dp(24) || Math.abs(event.getY() - pressY) > dp(24))
                     handler.removeCallbacks(homeLongPress);
+                float dx = event.getX() - globalDownX, dy = event.getY() - globalDownY;
+                // Puxada lateral, mesmo curta, não pode abrir o app que está sob o dedo.
+                if (!sideSwipe && Math.abs(dx) > dp(16) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                    sideSwipe = true;
+                    handler.removeCallbacks(homeLongPress);
+                    MotionEvent cancel = MotionEvent.obtain(event); cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel); cancel.recycle();
+                }
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
                     || action == MotionEvent.ACTION_POINTER_DOWN) {
                 handler.removeCallbacks(homeLongPress);
             }
-            if (action == MotionEvent.ACTION_UP && swipeOpensLibrary && globalDownY - event.getY() > dp(75)) {
-                globalSwipeHandled = true;
-                // Cancela o toque na tela de baixo, para não disparar toque longo depois.
-                MotionEvent cancel = MotionEvent.obtain(event); cancel.setAction(MotionEvent.ACTION_CANCEL);
-                super.dispatchTouchEvent(cancel); cancel.recycle();
-                showLibrary(); return true;
+            if (sideSwipe) {
+                // Abre só se o dedo percorreu, para a esquerda, a fração mínima da largura.
+                if (action == MotionEvent.ACTION_UP && globalDownX - event.getX()
+                        >= getWindow().getDecorView().getWidth() * LIBRARY_SWIPE) showLibrary();
+                return true;
             }
         }
         return super.dispatchTouchEvent(event);
