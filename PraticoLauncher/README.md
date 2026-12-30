@@ -23,12 +23,12 @@ Envie o conteúdo deste projeto para um repositório GitHub e execute o workflow
 - Pressionamento de 2 segundos em área livre da tela inicial: configurações.
 - Puxar para a esquerda (40% da largura): biblioteca.
 - Na biblioteca: pesquisa no topo e índice alfabético à direita (toque ou arraste).
-- Pressionamento longo em um app: menu com abrir, remover da tela inicial e desinstalar.
+- Pressionamento longo em um app: janela com abrir e informações do app (Android).
 - Na edição, toque em um slot para substituir ou limpar; pressione e arraste para mover.
 
 ## Observação
 
-O tamanho de 120 foi implementado como 120dp para manter dimensões visuais consistentes entre densidades Android. O painel usa `America/Sao_Paulo`, que segue o horário oficial de Brasília. A desinstalação é solicitada ao instalador do Android, que mantém as confirmações e restrições do sistema.
+O tamanho de 120 foi implementado como 120dp para manter dimensões visuais consistentes entre densidades Android. O relógio segue o fuso horário do aparelho.
 
 ## Identidade visual
 

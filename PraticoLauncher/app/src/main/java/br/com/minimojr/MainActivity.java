@@ -3,7 +3,6 @@ package br.com.minimojr;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.role.RoleManager;
-import android.appwidget.AppWidgetManager;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -33,7 +32,6 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.AbsListView;
@@ -67,7 +65,6 @@ import java.text.Normalizer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -109,13 +106,24 @@ public class MainActivity extends Activity {
     // Atualiza a lista quando um app é instalado ou removido.
     private final android.content.BroadcastReceiver packageReceiver = new android.content.BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (intent.getData() != null) iconCache.remove(intent.getData().getSchemeSpecificPart());
+            if (intent.getData() == null) return;
+            // Numa atualização o Android avisa "removido" e depois "adicionado": basta o segundo.
+            if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
+                    && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
+            String pkg = intent.getData().getSchemeSpecificPart();
+            iconCache.remove(pkg); labelCache.remove(pkg);
             appLoader.execute(() -> {
                 List<ApplicationInfo> result = installedApps();
-                for (ApplicationInfo ai : result) labelCache.put(ai.packageName, label(ai));
+                List<ApplicationInfo> previous = cachedApps;
                 cachedApps = result;
+                // Mudanças internas de um app não exigem redesenhar a tela.
+                if (Intent.ACTION_PACKAGE_CHANGED.equals(intent.getAction()) && previous != null
+                        && packageNames(previous).equals(packageNames(result))) return;
                 handler.post(() -> {
-                    if (isDestroyed() || !onHome) return;
+                    if (isDestroyed()) return;
+                    if (libraryVisible && refreshLibrary != null) refreshLibrary.run();
+                    // A tela inicial só é redesenhada se o app estiver nela.
+                    if (!onHome || !homePackages().contains(pkg)) return;
                     if (libraryVisible) homeStale = true; else showHome();
                 });
             });
@@ -126,6 +134,7 @@ public class MainActivity extends Activity {
     private View libraryView;
     private boolean onHome = false;
     private boolean homeStale = false;
+    private Runnable refreshLibrary; // só existe enquanto a tela de apps está montada
     // Nomes e ícones em cache: cada um é lido do sistema fora da thread de interface.
     private final Map<String, String> labelCache = new ConcurrentHashMap<>();
     private final LruCache<String, Bitmap> iconCache = new LruCache<String, Bitmap>(
@@ -141,17 +150,34 @@ public class MainActivity extends Activity {
     private final Runnable homeLongPress = this::openSettingsByLongPress;
     private EditText searchField;
     private TextView clockView;
-    private final Runnable clockTick = new Runnable() {
-        @Override public void run() {
-            if (clockView != null) {
-                SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", new Locale("pt", "BR"));
-                clockView.setText(fmt.format(new Date()));
-                if (dateView != null) dateView.setText(
-                        new SimpleDateFormat("EEEE, d 'de' MMMM", new Locale("pt", "BR")).format(new Date()));
-                handler.postDelayed(this, 1000);
-            }
-        }
+    private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm", new Locale("pt", "BR"));
+    private final SimpleDateFormat dateFormat = new SimpleDateFormat("EEEE, d 'de' MMMM", new Locale("pt", "BR"));
+    private final android.content.BroadcastReceiver timeReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { updateClock(); }
     };
+
+    private void updateClock() {
+        if (clockView == null) return;
+        TimeZone zone = TimeZone.getDefault();
+        timeFormat.setTimeZone(zone); dateFormat.setTimeZone(zone);
+        Date now = new Date();
+        clockView.setText(timeFormat.format(now));
+        dateView.setText(dateFormat.format(now));
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        android.content.IntentFilter time = new android.content.IntentFilter(Intent.ACTION_TIME_TICK);
+        time.addAction(Intent.ACTION_TIME_CHANGED);
+        time.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        registerReceiver(timeReceiver, time);
+        updateClock();
+    }
+
+    @Override protected void onStop() {
+        unregisterReceiver(timeReceiver); // nada roda com o launcher fora da tela
+        super.onStop();
+    }
 
     // Ignora "Tamanho da fonte" e "Tamanho de exibição" do Android dentro do launcher.
     @Override protected void attachBaseContext(Context base) {
@@ -167,14 +193,15 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(NAVY);
         getWindow().setNavigationBarColor(NAVY);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        preloadApps();
         android.content.IntentFilter packages = new android.content.IntentFilter();
         packages.addAction(Intent.ACTION_PACKAGE_ADDED);
         packages.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        packages.addAction(Intent.ACTION_PACKAGE_CHANGED);
         packages.addDataScheme("package");
         registerReceiver(packageReceiver, packages);
         showHome();
-        loadWallpaper();
+        loadWallpaper(); // antes da lista de apps, para aparecer logo
+        preloadApps();
         if (state == null) requestDefaultLauncher();
     }
 
@@ -204,7 +231,6 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        handler.removeCallbacks(clockTick);
         unregisterReceiver(packageReceiver);
         appLoader.shutdownNow();
         super.onDestroy();
@@ -251,7 +277,7 @@ public class MainActivity extends Activity {
     }
     private void base(int color) {
         // setContentView remove também a biblioteca sobreposta.
-        libraryView = null; onHome = false; homeStale = false; pickingSlot = false; searchField = null;
+        libraryView = null; refreshLibrary = null; onHome = false; homeStale = false; pickingSlot = false; searchField = null;
         root = column(); root.setBackgroundColor(color); root.setPadding(dp(14), dp(12), dp(14), dp(12));
         applyInsets(root);
         setContentView(root);
@@ -262,22 +288,43 @@ public class MainActivity extends Activity {
         }
     }
     private List<ApplicationInfo> installedApps() {
-        List<ApplicationInfo> all = getPackageManager().getInstalledApplications(PackageManager.GET_META_DATA);
-        List<ApplicationInfo> out = new ArrayList<>();
-        for (ApplicationInfo ai : all) {
-            Intent launch = getPackageManager().getLaunchIntentForPackage(ai.packageName);
-            if (launch != null && !ai.packageName.equals(getPackageName())) out.add(ai);
+        PackageManager pm = getPackageManager();
+        Map<String, ApplicationInfo> found = new java.util.HashMap<>();
+        for (String category : new String[]{Intent.CATEGORY_INFO, Intent.CATEGORY_LAUNCHER}) {
+            Intent main = new Intent(Intent.ACTION_MAIN).addCategory(category);
+            for (android.content.pm.ResolveInfo r : pm.queryIntentActivities(main, 0))
+                found.put(r.activityInfo.packageName, r.activityInfo.applicationInfo);
         }
+        found.remove(getPackageName());
+        List<ApplicationInfo> out = new ArrayList<>(found.values());
+        for (ApplicationInfo ai : out) label(ai);
         Collator collator = Collator.getInstance(new Locale("pt", "BR"));
         Collections.sort(out, (a,b) -> collator.compare(label(a), label(b)));
         return out;
     }
-    private String label(ApplicationInfo ai) { return getPackageManager().getApplicationLabel(ai).toString(); }
+    private static java.util.Set<String> packageNames(List<ApplicationInfo> apps) {
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (ApplicationInfo ai : apps) names.add(ai.packageName);
+        return names;
+    }
+    // Usa a lista já carregada; o aviso de instalação/remoção a mantém atualizada.
+    private List<ApplicationInfo> apps() {
+        List<ApplicationInfo> ready = cachedApps;
+        return ready != null ? ready : installedApps();
+    }
+    private String label(ApplicationInfo ai) {
+        String value = labelCache.get(ai.packageName);
+        if (value == null) {
+            value = getPackageManager().getApplicationLabel(ai).toString();
+            labelCache.put(ai.packageName, value);
+        }
+        return value;
+    }
     private List<String> homePackages() {
         String raw = prefs.getString(KEY_APPS, ""); List<String> list = new ArrayList<>();
         if (!raw.isEmpty()) for (String s : raw.split("\\n")) if (!s.trim().isEmpty()) list.add(s.trim());
         if (list.isEmpty()) {
-            List<ApplicationInfo> apps = installedApps();
+            List<ApplicationInfo> apps = apps();
             for (int i=0; i<Math.min(6, apps.size()); i++) list.add(apps.get(i).packageName);
             savePackages(list);
         }
@@ -286,7 +333,7 @@ public class MainActivity extends Activity {
     private void savePackages(List<String> list) { prefs.edit().putString(KEY_APPS, String.join("\n", list)).apply(); }
 
     private void showHome() {
-        editing = false; libraryVisible = false; handler.removeCallbacks(clockTick); base(BLACK);
+        editing = false; libraryVisible = false; base(BLACK);
         onHome = true;
         applyWallpaper();
         if (prefs.getBoolean(KEY_CLOCK, true)) {
@@ -298,10 +345,10 @@ public class MainActivity extends Activity {
             clockView.setIncludeFontPadding(false); panel.addView(clockView, new LinearLayout.LayoutParams(-1, -2));
             dateView = text("", 15, 0xFFD0D0D0, false);
             panel.addView(dateView, new LinearLayout.LayoutParams(-1, -2));
-            panel.setOnLongClickListener(v -> { prefs.edit().putBoolean(KEY_CLOCK, false).apply(); showHome(); return true; });
+            panel.setLongClickable(true); // o toque de 2s aqui oculta o relógio, não abre as configurações
             panel.setOnTouchListener(longPressListener(2000, () -> { prefs.edit().putBoolean(KEY_CLOCK, false).apply(); showHome(); }));
             root.addView(panel, new LinearLayout.LayoutParams(-1, dp(145)));
-            handler.post(clockTick);
+            updateClock();
         } else clockView = null;
         View gapTop = new View(this); root.addView(gapTop, new LinearLayout.LayoutParams(-1, dp(12)));
         GridLayout grid = new GridLayout(this); grid.setColumnCount(2); grid.setUseDefaultMargins(false);
@@ -351,14 +398,11 @@ public class MainActivity extends Activity {
     private View appTile(ApplicationInfo ai, boolean editMode, GridLayout parent) {
         LinearLayout tile = column(); tile.setGravity(Gravity.CENTER); tile.setPadding(dp(4), dp(6), dp(4), dp(6));
         tile.setBackground(bg(editMode ? 0xFF202020 : 0x00000000, editMode ? 0xFFFFFFFF : 0x00000000, editMode ? 2 : 0, 14));
-        try {
-            android.graphics.drawable.Drawable icon = getPackageManager().getApplicationIcon(ai);
-            android.widget.ImageView image = new android.widget.ImageView(this); image.setImageDrawable(icon);
-            image.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-            tile.addView(image, new LinearLayout.LayoutParams(iconSize(), iconSize()));
-        } catch (Exception ignored) {}
+        ImageView image = new ImageView(this); image.setImageBitmap(loadIcon(ai));
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        tile.addView(image, new LinearLayout.LayoutParams(iconSize(), iconSize()));
         TextView name = text(label(ai), 17, WHITE, true); styleName(name);
-        if (!editMode && wallpaper != null) name.setShadowLayer(dp(3), 0, dp(1), 0xFF000000);
+        if (!editMode && !backgroundMode().equals("color")) name.setShadowLayer(dp(3), 0, dp(1), 0xFF000000);
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(-1, -2); np.topMargin = dp(4); tile.addView(name, np);
         if (editMode) {
             tile.setOnLongClickListener(v -> {
@@ -370,7 +414,7 @@ public class MainActivity extends Activity {
         } else {
             tile.setOnClickListener(v -> launch(ai.packageName));
             touchFeedback(tile, 14);
-            tile.setOnLongClickListener(v -> { showAppActions(ai); return true; });
+            tile.setOnLongClickListener(v -> { showAppActions(ai, false); return true; });
         }
         return tile;
     }
@@ -379,7 +423,7 @@ public class MainActivity extends Activity {
     private void setupSlot(View tile, GridLayout parent, boolean empty) {
         tile.setOnClickListener(v -> {
             int slot = parent.indexOfChild(v);
-            if (empty) chooseAppForSlot(slot); else showSlotActions(slot);
+            if (empty) showAppPicker(slot); else showSlotActions(slot);
         });
         tile.setOnDragListener((v,event) -> {
             if (event.getAction() == DragEvent.ACTION_DRAG_ENTERED) v.setAlpha(0.55f);
@@ -405,12 +449,10 @@ public class MainActivity extends Activity {
         if (ai == null) return;
         new AlertDialog.Builder(this).setTitle(label(ai))
             .setItems(new String[]{"Substituir", "Limpar slot"}, (d,which) -> {
-                if (which == 0) chooseAppForSlot(slot);
+                if (which == 0) showAppPicker(slot);
                 else { List<String> l = homePackages(); l.set(slot, EMPTY_SLOT); savePackages(l); refreshEditHome(); }
             }).show();
     }
-
-    private void chooseAppForSlot(int slot) { showAppPicker(slot); }
 
     private void reorder(int from, int to) {
         List<String> list = homePackages();
@@ -434,22 +476,54 @@ public class MainActivity extends Activity {
         Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
         if (i != null) startActivity(i); else Toast.makeText(this, "Aplicativo indisponível", Toast.LENGTH_SHORT).show();
     }
-    private void showAppActions(ApplicationInfo ai) {
-        new AlertDialog.Builder(this).setTitle(label(ai)).setItems(new String[]{"Abrir", "Remover da tela inicial", "Desinstalar"}, (d,which) -> {
-            if (which == 0) launch(ai.packageName);
-            else if (which == 1) { clearFromHome(ai.packageName); showHome(); }
-            else uninstall(ai.packageName);
-        }).show();
+    // Janela do toque longo num ícone, igual na tela inicial e na tela de apps.
+    private void showAppActions(ApplicationInfo ai, boolean fromLibrary) {
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+
+        LinearLayout card = column(); card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(bg(0xFF18181A, 0x33FFFFFF, 1, 28));
+        card.setPadding(dp(20), dp(24), dp(20), dp(20));
+        ImageView icon = new ImageView(this); icon.setImageBitmap(loadIcon(ai));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        card.addView(icon, new LinearLayout.LayoutParams(dp(80), dp(80)));
+        TextView name = text(label(ai), 22, WHITE, true);
+        name.setMaxLines(2); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setPadding(0, dp(12), 0, dp(12));
+        card.addView(name, new LinearLayout.LayoutParams(-1, -2));
+
+        card.addView(pill("Abrir", () -> {
+            dialog.dismiss();
+            if (fromLibrary) openFromLibrary(ai.packageName); else launch(ai.packageName);
+        }), pillParams());
+        TextView info = pill("Informações do app", () -> { dialog.dismiss(); openAppInfo(ai.packageName); });
+        info.setTextColor(WHITE);
+        info.setBackground(bg(0xFF2C2C2E, 0x55FFFFFF, 1, 28));
+        card.addView(info, pillParams());
+
+        ScrollView scroll = new ScrollView(this); scroll.addView(card);
+        dialog.setContentView(scroll);
+        dialog.show();
+        android.view.Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setLayout(Math.min(dp(360), getResources().getDisplayMetrics().widthPixels - dp(48)),
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    // Abre a tela "Informações do app" do próprio Android.
+    private void openAppInfo(String pkg) {
+        hideKeyboard();
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", pkg, null)));
+        } catch (Exception e) {
+            Toast.makeText(this, "Não foi possível abrir as informações", Toast.LENGTH_SHORT).show();
+        }
     }
     private void clearFromHome(String pkg) {
         List<String> l = homePackages(); int slot = l.indexOf(pkg);
         if (slot >= 0) { l.set(slot, EMPTY_SLOT); savePackages(l); }
     }
-    private void uninstall(String pkg) {
-        try { Intent i = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)); startActivity(i); }
-        catch (Exception e) { Toast.makeText(this, "Não foi possível abrir o desinstalador", Toast.LENGTH_SHORT).show(); }
-    }
-
     private View.OnTouchListener longPressListener(long duration, Runnable action) {
         return new View.OnTouchListener() {
             final Handler h = new Handler(Looper.getMainLooper()); boolean fired = false;
@@ -494,7 +568,7 @@ public class MainActivity extends Activity {
     }
 
     private void showSettings() {
-        editing = false; libraryVisible = false; handler.removeCallbacks(clockTick); base(NAVY);
+        editing = false; libraryVisible = false; base(NAVY);
         ScrollView scroll = new ScrollView(this); settingsScroll = scroll; LinearLayout list = column(); scroll.addView(list);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
         root = list; // as opções entram na área rolável
@@ -518,17 +592,23 @@ public class MainActivity extends Activity {
         addSection("Sistema");
         addSetting("Launcher padrão", isDefaultLauncher() ? "O MinimoJr já é o padrão" : "Definir o MinimoJr como tela inicial", this::openDefaultLauncherSettings);
 
+        // Recria a tela do zero (apps, ícones e papel de parede); as preferências ficam salvas.
+        addSetting("Recarregar o app", "Reinicia o MinimoJr sem apagar seus dados", () -> {
+            Toast.makeText(this, "Recarregando...", Toast.LENGTH_SHORT).show();
+            recreate();
+        });
+
         addSection("Ajuda");
         addSetting("Guia Fácil do WhatsApp", "Passo a passo com ilustrações", this::showGuide);
 
         addSection("Sobre");
-        addSetting("Sobre", "MinimoJr 1.0.14", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.14\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
+        addSetting("Sobre", "MinimoJr 1.0.18", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.18\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
 
         root.addView(pill("Voltar à tela inicial", this::showHome), pillParams());
     }
     // Página incluída no app (assets); o botão "Sair" fica fora dela, sempre visível.
     private void showGuide() {
-        handler.removeCallbacks(clockTick); base(NAVY);
+        base(NAVY);
         try {
             WebView web = new WebView(this);
             web.getSettings().setJavaScriptEnabled(true); // usado pelo zoom das ilustrações
@@ -602,7 +682,7 @@ public class MainActivity extends Activity {
     // Lista com pesquisa. slot < 0: marca os apps principais; slot >= 0: escolhe o app daquele slot.
     private void showAppPicker() { showAppPicker(-1); }
     private void showAppPicker(int slot) {
-        handler.removeCallbacks(clockTick); base(NAVY);
+        base(NAVY);
         pickingSlot = slot >= 0;
         root.setFocusableInTouchMode(true);
         root.addView(header(slot < 0 ? "Adicionar apps" : "Escolher app",
@@ -611,30 +691,39 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, dp(52));
         sp.setMargins(dp(4), 0, dp(4), dp(10)); root.addView(search, sp);
 
-        List<ApplicationInfo> all = installedApps();
+        List<ApplicationInfo> all = apps();
+        List<String> marked = homePackages();
         List<ApplicationInfo> shown = new ArrayList<>(all);
         BaseAdapter adapter = new BaseAdapter() {
             @Override public int getCount() { return shown.size(); }
             @Override public Object getItem(int position) { return shown.get(position); }
             @Override public long getItemId(int position) { return position; }
-            @Override public View getView(int position, View old, ViewGroup parent) {
+            @Override public View getView(int position, View row, ViewGroup parent) {
+                Holder h;
+                if (row == null) {
+                    LinearLayout box = new LinearLayout(MainActivity.this);
+                    box.setGravity(Gravity.CENTER_VERTICAL); box.setPadding(dp(14), dp(10), dp(10), dp(10));
+                    h = new Holder();
+                    h.image = new ImageView(MainActivity.this);
+                    box.addView(h.image, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                    h.name = text("", 18, WHITE, false);
+                    h.name.setGravity(Gravity.START); h.name.setPadding(dp(14), 0, dp(8), 0);
+                    box.addView(h.name, new LinearLayout.LayoutParams(0, -2, 1));
+                    if (slot < 0) {
+                        h.check = new CheckBox(MainActivity.this);
+                        h.check.setButtonTintList(android.content.res.ColorStateList.valueOf(WHITE));
+                        h.check.setClickable(false); h.check.setFocusable(false);
+                        box.addView(h.check);
+                    }
+                    box.setTag(h);
+                    row = box;
+                } else h = (Holder) row.getTag();
                 ApplicationInfo ai = shown.get(position);
-                LinearLayout row = new LinearLayout(MainActivity.this);
-                row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(14), dp(10), dp(10), dp(10));
-                boolean selected = homePackages().contains(ai.packageName);
+                boolean selected = marked.contains(ai.packageName);
                 row.setBackground(bg(selected ? 0xFF2C2C2E : 0xFF1C1C1E, selected ? 0x88FFFFFF : 0x22FFFFFF, 1, 18));
-                ImageView image = new ImageView(MainActivity.this);
-                image.setImageDrawable(getPackageManager().getApplicationIcon(ai));
-                row.addView(image, new LinearLayout.LayoutParams(dp(44), dp(44)));
-                TextView name = text(label(ai), 18, WHITE, false);
-                name.setGravity(Gravity.START); name.setPadding(dp(14), 0, dp(8), 0);
-                row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-                if (slot < 0) {
-                    CheckBox cb = new CheckBox(MainActivity.this);
-                    cb.setButtonTintList(android.content.res.ColorStateList.valueOf(WHITE));
-                    cb.setChecked(selected); cb.setClickable(false); cb.setFocusable(false);
-                    row.addView(cb);
-                }
+                h.name.setText(label(ai));
+                if (h.check != null) h.check.setChecked(selected);
+                bindIcon(h, ai);
                 return row;
             }
         };
@@ -652,6 +741,7 @@ public class MainActivity extends Activity {
                 if (free >= 0) l.set(free, chosen); else l.add(chosen);
                 savePackages(l);
             }
+            marked.clear(); marked.addAll(homePackages());
             adapter.notifyDataSetChanged();
         });
         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -684,7 +774,7 @@ public class MainActivity extends Activity {
         savePackages(l);
     }
     private void showEditHome() {
-        editing=true; handler.removeCallbacks(clockTick); base(BLACK);
+        editing=true; base(BLACK);
         root.addView(header("Editar tela inicial","Toque para substituir ou limpar. Segure e arraste para mover."));
         GridLayout grid=new GridLayout(this); grid.setColumnCount(2);
         for(String pkg:homePackages()){ApplicationInfo ai=findApp(pkg);if(ai!=null)grid.addView(appTile(ai,true,grid),tileParams());else{View gap=emptyTile();setupSlot(gap,grid,true);grid.addView(gap,tileParams());}}
@@ -793,7 +883,7 @@ public class MainActivity extends Activity {
     private void setWallpaperBitmap(Bitmap b, String message) {
         if (isDestroyed()) return;
         wallpaper = b;
-        if (onHome) { boolean open = libraryVisible; if (!open) showHome(); else homeStale = true; }
+        if (onHome) applyWallpaper();
         if (message != null) Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
     // Preenche a tela cortando as sobras, sem distorcer a imagem.
@@ -804,13 +894,15 @@ public class MainActivity extends Activity {
         if (wallpaper == null) return;
         Bitmap image = wallpaper;
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        Rect crop = new Rect(); // reaproveitado a cada quadro
         root.setBackground(new Drawable() {
             @Override public void draw(Canvas canvas) {
                 Rect area = getBounds();
                 float scale = Math.max((float) area.width() / image.getWidth(), (float) area.height() / image.getHeight());
                 int w = Math.round(area.width() / scale), h = Math.round(area.height() / scale);
                 int left = (image.getWidth() - w) / 2, top = (image.getHeight() - h) / 2;
-                canvas.drawBitmap(image, new Rect(left, top, left + w, top + h), area, paint);
+                crop.set(left, top, left + w, top + h);
+                canvas.drawBitmap(image, crop, area, paint);
             }
             @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
             @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
@@ -826,7 +918,6 @@ public class MainActivity extends Activity {
             List<ApplicationInfo> result;
             try { result = installedApps(); }
             catch (Exception e) { result = new ArrayList<>(); }
-            for (ApplicationInfo ai : result) labelCache.put(ai.packageName, label(ai));
             cachedApps = result;
             appLoadRunning = false;
             // Deixa prontos só os ícones da primeira tela.
@@ -837,7 +928,6 @@ public class MainActivity extends Activity {
     // A biblioteca entra pela direita, por cima da tela atual. Só a posição é animada.
     private void showLibrary() {
         if (!onHome) showHome(); // o papel de parede fica atrás da transparência
-        handler.removeCallbacks(clockTick);
         removeLibrary();
         libraryVisible = true;
 
@@ -941,6 +1031,13 @@ public class MainActivity extends Activity {
 
         View content = findViewById(android.R.id.content);
         libraryView = page;
+        refreshLibrary = () -> {
+            if (grid.getAdapter() == null || cachedApps == null) return; // ainda carregando
+            int position = grid.getFirstVisiblePosition();
+            bindLibrary(grid, cachedApps);
+            filterLibrary(grid, index, empty); // mantém o texto pesquisado
+            grid.setSelection(position);
+        };
         setHomeContentVisible(false); // some já no início da transição
         page.setTranslationX(content.getWidth());
         applyInsets(page);
@@ -964,8 +1061,6 @@ public class MainActivity extends Activity {
                     if (libraryView != page) return;
                     if (!onHome || homeStale) { showHome(); return; }
                     removeLibrary();
-                    handler.removeCallbacks(clockTick);
-                    if (clockView != null) handler.post(clockTick);
                 }).start();
     }
 
@@ -979,6 +1074,7 @@ public class MainActivity extends Activity {
         if (libraryView == null) return;
         hideKeyboard();
         searchField = null;
+        refreshLibrary = null;
         libraryView.animate().cancel();
         ((ViewGroup) libraryView.getParent()).removeView(libraryView);
         libraryView = null;
@@ -1005,11 +1101,7 @@ public class MainActivity extends Activity {
         grid.setAdapter(adapter);
         grid.setOnItemClickListener((parent, v, position, id) -> openFromLibrary(adapter.getItem(position).packageName));
         grid.setOnItemLongClickListener((parent, v, position, id) -> {
-            ApplicationInfo ai = adapter.getItem(position);
-            new AlertDialog.Builder(this).setTitle(labelCache.get(ai.packageName))
-                .setItems(new String[]{"Abrir","Desinstalar"},(d,w)->{
-                    if(w==0) openFromLibrary(ai.packageName); else { homeStale = true; uninstall(ai.packageName); }
-                }).show();
+            showAppActions(adapter.getItem(position), true);
             return true;
         });
     }
@@ -1017,6 +1109,7 @@ public class MainActivity extends Activity {
     private static final class Holder {
         ImageView image;
         TextView name;
+        CheckBox check;
         volatile String pkg;
     }
 
@@ -1062,27 +1155,28 @@ public class MainActivity extends Activity {
             } else h = (Holder) tile.getTag();
 
             ApplicationInfo ai = apps.get(position);
-            String pkg = ai.packageName;
-            h.pkg = pkg;
-            h.name.setText(labelCache.get(pkg));
-            Bitmap icon = iconCache.get(pkg);
-            h.image.setImageBitmap(icon);
-            if (icon == null) {
-                appLoader.execute(() -> {
-                    if (!pkg.equals(h.pkg)) return; // o item já saiu da tela
-                    Bitmap loaded = loadIcon(ai);
-                    if (loaded != null) handler.post(() -> { if (pkg.equals(h.pkg)) h.image.setImageBitmap(loaded); });
-                });
-            }
+            h.name.setText(label(ai));
+            bindIcon(h, ai);
             return tile;
         }
     }
 
-    // Desconta a faixa do índice para o ícone caber em telas estreitas.
-    private int libraryIconSize() {
-        int column = (getResources().getDisplayMetrics().widthPixels - dp(28 + 28 + 8 + 8)) / 2;
-        return Math.min(iconSize(), column - dp(8));
+    // Mostra o ícone do cache ou o carrega em segundo plano.
+    private void bindIcon(Holder h, ApplicationInfo ai) {
+        String pkg = ai.packageName;
+        h.pkg = pkg;
+        Bitmap icon = iconCache.get(pkg);
+        h.image.setImageBitmap(icon);
+        if (icon != null) return;
+        appLoader.execute(() -> {
+            if (!pkg.equals(h.pkg)) return; // o item já saiu da tela
+            Bitmap loaded = loadIcon(ai);
+            if (loaded != null) handler.post(() -> { if (pkg.equals(h.pkg)) h.image.setImageBitmap(loaded); });
+        });
     }
+
+    // Na tela de apps o índice ocupa uma faixa, então o ícone pode precisar ser menor.
+    private int libraryIconSize() { return Math.min(iconSize(), maxIconSize()); }
 
     private EditText searchBar() {
         EditText field = new EditText(this);
@@ -1148,7 +1242,7 @@ public class MainActivity extends Activity {
         return c >= 'A' && c <= 'Z' ? c : '#';
     }
 
-    // Guarda o ícone já no tamanho exibido (120dp).
+    // Guarda o ícone já no tamanho exibido.
     private Bitmap loadIcon(ApplicationInfo ai) {
         Bitmap cached = iconCache.get(ai.packageName);
         if (cached != null) return cached;
