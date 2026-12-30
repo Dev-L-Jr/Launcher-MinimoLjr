@@ -69,7 +69,6 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Locale;
-import java.util.TimeZone;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -102,6 +101,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_HOME_ROLE = 2;
     private boolean pickingSlot = false;
     private WebView guideView;
+    private GuideReader guideReader;
     private ScrollView settingsScroll;
     private TextView dateView;
     // Atualiza a lista quando um app é instalado ou removido.
@@ -177,6 +177,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onStop() {
         unregisterReceiver(timeReceiver); // nada roda com o launcher fora da tela
+        if (guideReader != null) guideReader.pause();
         super.onStop();
     }
 
@@ -233,6 +234,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         unregisterReceiver(packageReceiver);
+        if (guideReader != null) guideReader.release();
         appLoader.shutdownNow();
         super.onDestroy();
     }
@@ -283,6 +285,7 @@ public class MainActivity extends Activity {
         applyInsets(root);
         setContentView(root);
         root.requestApplyInsets();
+        if (guideReader != null) { guideReader.release(); guideReader = null; }
         if (guideView != null) { // a página anterior já saiu da tela
             if (guideView.getParent() != null) ((ViewGroup) guideView.getParent()).removeView(guideView);
             guideView.destroy(); guideView = null;
@@ -603,7 +606,7 @@ public class MainActivity extends Activity {
         addSetting("Guia Fácil do WhatsApp", "Passo a passo com ilustrações", this::showGuide);
 
         addSection("Sobre");
-        addSetting("Sobre", "MinimoJr 1.0.18", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.18\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
+        addSetting("Sobre", "MinimoJr 1.0.19", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.19\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
 
         root.addView(pill("Voltar à tela inicial", this::showHome), pillParams());
     }
@@ -614,11 +617,16 @@ public class MainActivity extends Activity {
             WebView web = new WebView(this);
             web.getSettings().setJavaScriptEnabled(true); // usado pelo zoom das ilustrações
             web.getSettings().setAllowFileAccess(false);
-            web.setWebViewClient(new WebViewClient()); // os links internos ficam no app
+            GuideReader reader = new GuideReader(this, web, this::showSettings);
+            web.setWebViewClient(new WebViewClient() { // os links internos ficam no app
+                @Override public void onPageFinished(WebView view, String url) { reader.pageReady(); }
+            });
+            guideReader = reader;
+            setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC); // botões de volume ajustam a voz
             web.loadUrl("file:///android_asset/guia_whatsapp.html");
             guideView = web;
             root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
-            root.addView(pill("Sair", this::showSettings), pillParams());
+            root.addView(reader.controls());
         } catch (Exception e) { // WebView do sistema desativado ou em atualização
             showSettings();
             Toast.makeText(this, "Não foi possível abrir o guia", Toast.LENGTH_SHORT).show();
