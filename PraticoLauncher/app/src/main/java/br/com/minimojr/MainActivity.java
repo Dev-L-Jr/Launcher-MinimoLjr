@@ -72,7 +72,6 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Locale;
-import java.util.TimeZone;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -105,6 +104,24 @@ public class MainActivity extends Activity {
     private static final int REQUEST_HOME_ROLE = 2;
     private boolean pickingSlot = false;
     private WebView guideView;
+    private ScrollView homeScroll, settingsScroll;
+    private boolean swipeOpensLibrary = true;
+    private TextView dateView;
+    // Atualiza a lista quando um app é instalado ou removido.
+    private final android.content.BroadcastReceiver packageReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent.getData() != null) iconCache.remove(intent.getData().getSchemeSpecificPart());
+            appLoader.execute(() -> {
+                List<ApplicationInfo> result = installedApps();
+                for (ApplicationInfo ai : result) labelCache.put(ai.packageName, label(ai));
+                cachedApps = result;
+                handler.post(() -> {
+                    if (isDestroyed() || !onHome) return;
+                    if (libraryVisible) homeStale = true; else showHome();
+                });
+            });
+        }
+    };
     private static final String WALLPAPER_FILE = "wallpaper.jpg";
     private Bitmap wallpaper;
     private View libraryView;
@@ -128,8 +145,9 @@ public class MainActivity extends Activity {
         @Override public void run() {
             if (clockView != null) {
                 SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", new Locale("pt", "BR"));
-                fmt.setTimeZone(TimeZone.getTimeZone("America/Sao_Paulo"));
                 clockView.setText(fmt.format(new Date()));
+                if (dateView != null) dateView.setText(
+                        new SimpleDateFormat("EEEE, d 'de' MMMM", new Locale("pt", "BR")).format(new Date()));
                 handler.postDelayed(this, 1000);
             }
         }
@@ -150,6 +168,11 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(NAVY);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         preloadApps();
+        android.content.IntentFilter packages = new android.content.IntentFilter();
+        packages.addAction(Intent.ACTION_PACKAGE_ADDED);
+        packages.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        packages.addDataScheme("package");
+        registerReceiver(packageReceiver, packages);
         showHome();
         loadWallpaper();
         if (state == null) requestDefaultLauncher();
@@ -182,6 +205,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         handler.removeCallbacks(clockTick);
+        unregisterReceiver(packageReceiver);
         appLoader.shutdownNow();
         super.onDestroy();
     }
@@ -194,6 +218,10 @@ public class MainActivity extends Activity {
     private TextView text(String value, int size, int color, boolean bold) {
         TextView t = new TextView(this); t.setText(value); t.setTextSize(size); t.setTextColor(color);
         t.setGravity(Gravity.CENTER); if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD); return t;
+    }
+    private void touchFeedback(View view, int radiusDp) {
+        view.setForeground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x50888888), null, bg(WHITE, 0, 0, radiusDp)));
     }
     private TextView header(String title, String subtitle) {
         TextView t = text(title, 28, WHITE, true);
@@ -211,6 +239,7 @@ public class MainActivity extends Activity {
         TextView t = text(label, 17, BLACK, true);
         t.setBackground(bg(WHITE, 0, 0, 28)); t.setMinHeight(dp(52));
         t.setOnClickListener(v -> action.run());
+        touchFeedback(t, 28);
         return t;
     }
     private LinearLayout.LayoutParams pillParams() {
@@ -267,15 +296,14 @@ public class MainActivity extends Activity {
             // Em dp: o tamanho da fonte do sistema não estoura a altura fixa do painel.
             clockView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 88);
             clockView.setIncludeFontPadding(false); panel.addView(clockView, new LinearLayout.LayoutParams(-1, -2));
-            SimpleDateFormat date = new SimpleDateFormat("EEEE, d 'de' MMMM", new Locale("pt", "BR"));
-            date.setTimeZone(TimeZone.getTimeZone("America/Sao_Paulo"));
-            panel.addView(text(date.format(new Date()), 15, 0xFFD0D0D0, false), new LinearLayout.LayoutParams(-1, -2));
+            dateView = text("", 15, 0xFFD0D0D0, false);
+            panel.addView(dateView, new LinearLayout.LayoutParams(-1, -2));
             panel.setOnLongClickListener(v -> { prefs.edit().putBoolean(KEY_CLOCK, false).apply(); showHome(); return true; });
             panel.setOnTouchListener(longPressListener(2000, () -> { prefs.edit().putBoolean(KEY_CLOCK, false).apply(); showHome(); }));
             root.addView(panel, new LinearLayout.LayoutParams(-1, dp(145)));
             handler.post(clockTick);
         } else clockView = null;
-        TextView hint = text("", 12, 0xFF9E9E9E, false); root.addView(hint);
+        View gapTop = new View(this); root.addView(gapTop, new LinearLayout.LayoutParams(-1, dp(12)));
         GridLayout grid = new GridLayout(this); grid.setColumnCount(2); grid.setUseDefaultMargins(false);
         List<String> packages = homePackages();
         for (String pkg : packages) {
@@ -285,7 +313,7 @@ public class MainActivity extends Activity {
                 View gap = emptyTile(); gap.setVisibility(View.INVISIBLE); grid.addView(gap, tileParams());
             }
         }
-        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(false); scroll.addView(grid);
+        ScrollView scroll = new ScrollView(this); homeScroll = scroll; scroll.setFillViewport(false); scroll.addView(grid);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         root.setOnTouchListener(homeGestureListener());
     }
@@ -342,6 +370,7 @@ public class MainActivity extends Activity {
             setupSlot(tile, parent, false);
         } else {
             tile.setOnClickListener(v -> launch(ai.packageName));
+            touchFeedback(tile, 14);
             tile.setOnLongClickListener(v -> { showAppActions(ai); return true; });
         }
         return tile;
@@ -477,7 +506,7 @@ public class MainActivity extends Activity {
 
     private void showSettings() {
         editing = false; libraryVisible = false; handler.removeCallbacks(clockTick); base(NAVY);
-        ScrollView scroll = new ScrollView(this); LinearLayout list = column(); scroll.addView(list);
+        ScrollView scroll = new ScrollView(this); settingsScroll = scroll; LinearLayout list = column(); scroll.addView(list);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
         root = list; // as opções entram na área rolável
         root.addView(header("Configurações", "Deixe o MinimoJr do seu jeito"));
@@ -504,7 +533,7 @@ public class MainActivity extends Activity {
         addSetting("Guia Fácil do WhatsApp", "Passo a passo com ilustrações", this::showGuide);
 
         addSection("Sobre");
-        addSetting("Sobre", "MinimoJr 1.0.12", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.12\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
+        addSetting("Sobre", "MinimoJr 1.0.13", () -> new AlertDialog.Builder(this).setMessage("MinimoJr\nVersão 1.0.13\nJava nativo • Android 10+").setPositiveButton("OK",null).show());
 
         root.addView(pill("Voltar à tela inicial", this::showHome), pillParams());
     }
@@ -524,6 +553,13 @@ public class MainActivity extends Activity {
             showSettings();
             Toast.makeText(this, "Não foi possível abrir o guia", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private void backFromGuide() {
+        WebView web = guideView;
+        web.evaluateJavascript("(function(){var m=document.getElementById('zoomModal');"
+                + "if(m&&m.classList.contains('open')){document.getElementById('btnZoomClose').click();return true}"
+                + "return false})()", closed -> { if (!"true".equals(closed) && guideView == web) showSettings(); });
     }
 
     // O valor fica salvo nas preferências do aparelho.
@@ -553,7 +589,10 @@ public class MainActivity extends Activity {
     private void saveSize(String key, int value) {
         prefs.edit().putInt(key, value).apply();
         iconCache.evictAll(); // os ícones são redesenhados no novo tamanho
+        int y = settingsScroll.getScrollY();
         showSettings();
+        ScrollView scroll = settingsScroll;
+        scroll.post(() -> scroll.scrollTo(0, y));
     }
     private void addSection(String title) {
         TextView t = text(title.toUpperCase(new Locale("pt", "BR")), 13, 0xFFB8B8B8, true);
@@ -568,7 +607,7 @@ public class MainActivity extends Activity {
         if (!subtitle.isEmpty()) { TextView s=text(subtitle,14,0xFFB8B8B8,false); s.setGravity(Gravity.START); labels.addView(s); }
         item.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
         item.addView(text("›",26,0xFFB8B8B8,false));
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2); p.bottomMargin=dp(10); root.addView(item,p); item.setOnClickListener(v->action.run());
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2); p.bottomMargin=dp(10); root.addView(item,p); item.setOnClickListener(v->action.run()); touchFeedback(item, 20);
     }
 
     // Lista com pesquisa. slot < 0: marca os apps principais; slot >= 0: escolhe o app daquele slot.
@@ -823,6 +862,7 @@ public class MainActivity extends Activity {
         TextView more = text("•••", 18, WHITE, true);
         more.setBackground(bg(0xFF1B1B1B, 0xFF5A5A5A, 1, 26));
         more.setContentDescription("Configurações");
+        touchFeedback(more, 26);
         more.setOnClickListener(v -> { hideKeyboard(); showSettings(); });
         LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(52), dp(52));
         mp.leftMargin = dp(8); top.addView(more, mp);
@@ -1149,6 +1189,8 @@ public class MainActivity extends Activity {
         if (onHome && !libraryVisible) {
             if (action == MotionEvent.ACTION_DOWN) {
                 globalDownY = event.getY(); globalSwipeHandled = false;
+                // Enquanto houver ícones abaixo, deslizar para cima só rola a tela.
+                swipeOpensLibrary = homeScroll == null || !homeScroll.canScrollVertically(1);
                 pressX = event.getX(); pressY = event.getY();
                 handler.removeCallbacks(homeLongPress);
                 if (!hitsLongClickable(root, event.getRawX(), event.getRawY()))
@@ -1160,7 +1202,7 @@ public class MainActivity extends Activity {
                     || action == MotionEvent.ACTION_POINTER_DOWN) {
                 handler.removeCallbacks(homeLongPress);
             }
-            if (action == MotionEvent.ACTION_UP && globalDownY - event.getY() > dp(75)) {
+            if (action == MotionEvent.ACTION_UP && swipeOpensLibrary && globalDownY - event.getY() > dp(75)) {
                 globalSwipeHandled = true;
                 // Cancela o toque na tela de baixo, para não disparar toque longo depois.
                 MotionEvent cancel = MotionEvent.obtain(event); cancel.setAction(MotionEvent.ACTION_CANCEL);
@@ -1171,5 +1213,5 @@ public class MainActivity extends Activity {
         return super.dispatchTouchEvent(event);
     }
 
-    @Override public void onBackPressed() { if(libraryVisible)closeLibrary(); else if(guideView!=null)showSettings(); else if(pickingSlot)refreshEditHome(); else if(editing)showSettings(); else showHome(); }
+    @Override public void onBackPressed() { if(libraryVisible)closeLibrary(); else if(guideView!=null)backFromGuide(); else if(pickingSlot)refreshEditHome(); else if(editing)showSettings(); else showHome(); }
 }

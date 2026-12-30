@@ -42,7 +42,7 @@ final class AlphabetIndexView extends View {
         float center = -(paint.ascent() + paint.descent()) / 2;
         for (int i = 0; i < LETTERS.length(); i++) {
             boolean has = available.indexOf(LETTERS.charAt(i)) >= 0;
-            paint.setColor(i == active ? 0xFFFFFFFF : has ? 0xFFDDDDDD : 0xFF555555);
+            paint.setColor(i == active ? 0xFFFFFFFF : has ? 0xFFDDDDDD : 0xFF808080);
             canvas.drawText(LETTERS, i, i + 1, getWidth() / 2f, cell * i + cell / 2 + center, paint);
         }
     }
